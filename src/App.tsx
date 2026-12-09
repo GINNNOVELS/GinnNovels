@@ -7,7 +7,6 @@ import {
   ArrowRight,
   BookOpen,
   Check,
-  ChevronRight,
   Clock3,
   Feather,
   Heart,
@@ -29,6 +28,7 @@ type Page = 'home' | 'literary-experiences' | 'creative-experiences' | 'contact'
 type AuthMode = 'login' | 'signup'
 type CourseId = 'watercolor' | 'ink' | 'color'
 type AppRole = 'member' | 'admin'
+type CollaborationType = 'creative' | 'brand' | 'editorial' | 'other'
 
 const SIGNUP_PROMPT_DISMISSED_AT = 'gn-signup-prompt-dismissed-at'
 const SIGNUP_PROMPT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000
@@ -116,7 +116,7 @@ const pageFromHash = (): Page => {
   if (window.location.hash === '#/cursos') return 'courses'
   if (window.location.hash === '#/experiencias-literarias') return 'literary-experiences'
   if (window.location.hash === '#/experiencias-creativas') return 'creative-experiences'
-  if (window.location.hash === '#/contacto') return 'contact'
+  if (window.location.hash === '#/colabora-con-nosotros' || window.location.hash === '#/contacto') return 'contact'
   return 'home'
 }
 
@@ -228,7 +228,7 @@ function App() {
       course: '#/curso/acuarela-botanica',
       'literary-experiences': '#/experiencias-literarias',
       'creative-experiences': '#/experiencias-creativas',
-      contact: '#/contacto',
+      contact: '#/colabora-con-nosotros',
     }
     window.location.hash = next.startsWith('lesson')
       ? `#/curso/acuarela-botanica/leccion-${next.replace('lesson', '')}`
@@ -302,7 +302,7 @@ function App() {
         {page === 'home' && <Home navigate={navigate} onAuth={openAuth} hasAccess={canAccessWatercolor} onCourseAction={() => openOrPurchase('watercolor')} />}
         {page === 'literary-experiences' && <LiteraryExperiencesPage />}
         {page === 'creative-experiences' && <NewSectionPage kind="creative" />}
-        {page === 'contact' && <NewSectionPage kind="contact" />}
+        {page === 'contact' && <CollaborationPage />}
         {page === 'courses' && <Courses navigate={navigate} userName={userName} purchases={purchases} onCourseAction={openOrPurchase} />}
         {page === 'course' && (canAccessWatercolor ? <Course completed={completed} toggleLesson={toggleLesson} navigate={navigate} userName={userName} onAuth={openAuth} /> : <CourseAccessGate userName={userName} owned={purchases.includes('watercolor')} onAuth={openAuth} onPurchase={() => requestPurchase('watercolor')} navigate={navigate} />)}
         {activeLessonId && (canAccessWatercolor ? <LessonPage key={activeLessonId} lessonId={activeLessonId} completed={completed} toggleLesson={toggleLesson} navigate={navigate} userName={userName} /> : <CourseAccessGate userName={userName} owned={purchases.includes('watercolor')} onAuth={openAuth} onPurchase={() => requestPurchase('watercolor')} navigate={navigate} />)}
@@ -331,7 +331,7 @@ function Header({ page, navigate, userName, userRole, onAuth, onLogout }: {
     { page: 'home', href: '#/', label: 'Inicio' },
     { page: 'literary-experiences', href: '#/experiencias-literarias', label: 'Experiencias literarias' },
     { page: 'creative-experiences', href: '#/experiencias-creativas', label: 'Experiencias creativas' },
-    { page: 'contact', href: '#/contacto', label: 'Contacto' },
+    { page: 'contact', href: '#/colabora-con-nosotros', label: 'Colabora con nosotros' },
   ]
   return (
     <header className="site-header">
@@ -364,7 +364,7 @@ function Header({ page, navigate, userName, userRole, onAuth, onLogout }: {
   )
 }
 
-function NewSectionPage({ kind }: { kind: 'literary' | 'creative' | 'contact' }) {
+function NewSectionPage({ kind }: { kind: 'literary' | 'creative' }) {
   const content = {
     literary: {
       eyebrow: 'HISTORIAS PARA HABITAR',
@@ -380,13 +380,6 @@ function NewSectionPage({ kind }: { kind: 'literary' | 'creative' | 'contact' })
       note: 'Muy pronto compartiremos aquí nuestras próximas experiencias creativas.',
       icon: <Palette size={30} />,
     },
-    contact: {
-      eyebrow: 'CONVERSEMOS',
-      title: 'Contacto',
-      description: '¿Tienes una idea, una colaboración o una pregunta? Nos encantará leerte.',
-      note: 'georginany8@gmail.com',
-      icon: <MessageCircle size={30} />,
-    },
   }[kind]
 
   return (
@@ -401,10 +394,141 @@ function NewSectionPage({ kind }: { kind: 'literary' | 'creative' | 'contact' })
           </figure>
         )}
         <p className="new-section-description">{content.description}</p>
-        {kind === 'contact'
-          ? <a className="new-section-link" href={`mailto:${content.note}`}>{content.note}</a>
-          : <p className="new-section-note">{content.note}</p>}
+        <p className="new-section-note">{content.note}</p>
       </div>
+    </section>
+  )
+}
+
+const collaborationOptions: { value: CollaborationType, label: string }[] = [
+  { value: 'creative', label: 'Artista, tallerista o profesional creativo' },
+  { value: 'brand', label: 'Marca o empresa' },
+  { value: 'editorial', label: 'Editorial, autora o representante literario' },
+  { value: 'other', label: 'Otra colaboración' },
+]
+
+const collaborationGoogleFormUrl = 'https://docs.google.com/forms/d/e/1FAIpQLSeddbmkU-lkY7Fdftv69nVRXiK__8W2F57ZGZvY1edqlDYQDg/viewform'
+
+const collaborationTypeLabels: Record<CollaborationType, string> = {
+  creative: 'Artista, tallerista o profesional creativo',
+  brand: 'Marca o empresa',
+  editorial: 'Editorial, autora o representante literario',
+  other: 'Otra colaboración',
+}
+
+function CollaborationPage() {
+  const [collaborationType, setCollaborationType] = useState<CollaborationType>('creative')
+
+  const submitProposal = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const type = String(data.get('collaborationType')) as CollaborationType
+    const typeLabel = collaborationTypeLabels[type]
+    const specialty = String(data.get('specialty') || data.get('campaign') || data.get('literaryProject') || `No aplica — ${typeLabel}`)
+    const prefilledForm = new URL(collaborationGoogleFormUrl)
+    const fields: Record<string, FormDataEntryValue | string | null> = {
+      'entry.1550644694': data.get('fullName'),
+      'entry.421327211': data.get('organization'),
+      'entry.1855135069': data.get('portfolio'),
+      'entry.337714725': data.get('location'),
+      'entry.1819421187': data.get('email'),
+      'entry.916815390': typeLabel,
+      'entry.445591250': specialty,
+      'entry.1315090414': data.get('proposal'),
+      'entry.1493677629': data.get('previousExperience'),
+      'entry.185464124': data.get('collaborationModel'),
+      'entry.1003046376': data.get('preferredDate'),
+      'entry.1345254559': data.get('additionalNotes'),
+    }
+
+    prefilledForm.searchParams.set('usp', 'pp_url')
+    Object.entries(fields).forEach(([entry, value]) => {
+      if (value && String(value).trim()) prefilledForm.searchParams.set(entry, String(value))
+    })
+    window.location.assign(prefilledForm.toString())
+  }
+
+  return (
+    <section className="collaboration-page">
+      <div className="collaboration-wash collaboration-wash-one" />
+      <div className="collaboration-wash collaboration-wash-two" />
+      <header className="collaboration-hero">
+        <span className="collaboration-mark"><Sparkles size={28} /></span>
+        <p className="eyebrow">COLABORA CON NOSOTROS</p>
+        <h1>Let’s create something <em>together.</em></h1>
+        <div className="collaboration-intro">
+          <p>En Gin &amp; Novels creemos que las mejores experiencias nacen cuando se encuentran las ideas, la creatividad y las personas correctas.</p>
+          <p>Nos encanta colaborar con artistas, marcas, editoriales y profesionales creativos que compartan nuestra pasión por la cultura, el storytelling y las experiencias memorables.</p>
+          <p>Ya sea para desarrollar un workshop, presentar un libro, crear una activación de marca o explorar una alianza estratégica, queremos conocer tu propuesta.</p>
+        </div>
+        <p className="collaboration-callout">Tell us your story. <em>Let’s bring it to life.</em></p>
+        <p className="collaboration-explainer">Completa el siguiente formulario y cuéntanos cómo te gustaría colaborar con Gin &amp; Novels. Revisaremos tu propuesta y nos pondremos en contacto si identificamos una oportunidad de colaboración.</p>
+      </header>
+
+      <form
+        className="collaboration-form"
+        onSubmit={submitProposal}
+      >
+        <div className="form-heading">
+          <span>01</span>
+          <div><p className="eyebrow">CUÉNTANOS SOBRE TI</p><h2>Empecemos por conocerte</h2></div>
+        </div>
+        <div className="form-grid">
+          <label>Nombre completo *<input name="fullName" required placeholder="Tu nombre" autoComplete="name" /></label>
+          <label>Nombre de la marca, empresa o proyecto *<input name="organization" required placeholder="Nombre comercial" /></label>
+          <label>Correo electrónico *<input name="email" required type="email" placeholder="hola@ejemplo.com" autoComplete="email" /></label>
+          <label>Instagram, sitio web o portafolio<input name="portfolio" type="url" placeholder="https://" /></label>
+          <label className="form-span">Ciudad y país *<input name="location" required placeholder="Monterrey, México" autoComplete="country-name" /></label>
+        </div>
+
+        <fieldset className="collaboration-type">
+          <legend><span>02</span><div><p className="eyebrow">ELIGE TU CAMINO</p><h2>¿Cómo te gustaría colaborar con Gin &amp; Novels?</h2></div></legend>
+          <div className="type-options">
+            {collaborationOptions.map((option) => (
+              <label key={option.value} className={collaborationType === option.value ? 'selected' : ''}>
+                <input type="radio" name="collaborationType" value={option.value} checked={collaborationType === option.value} onChange={() => setCollaborationType(option.value)} />
+                <span>{option.label}</span><Check size={18} />
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="proposal-section">
+          <div className="form-heading">
+            <span>03</span>
+            <div><p className="eyebrow">TU PROPUESTA</p><h2>{collaborationType === 'creative' ? 'Creative collaborations' : collaborationType === 'brand' ? 'Brand partnerships' : collaborationType === 'editorial' ? 'Literary collaborations' : 'Let’s explore'}</h2></div>
+          </div>
+
+          {collaborationType === 'creative' && <>
+            <label>¿Cuál es tu disciplina o especialidad? *
+              <select name="specialty" required defaultValue=""><option value="" disabled>Selecciona una opción</option><option>Artes visuales</option><option>Escritura o literatura</option><option>Diseño o artesanía</option><option>Fotografía o audiovisual</option><option>Bienestar o práctica sensorial</option><option>Otra disciplina</option></select>
+            </label>
+            <label>¿Qué taller o experiencia te gustaría ofrecer? *<textarea name="proposal" required placeholder="Describe tu propuesta, dinámica y público objetivo" rows={5} /></label>
+            <fieldset className="inline-choice"><legend>¿Has impartido talleres o experiencias anteriormente?</legend><label><input type="radio" name="previousExperience" value="Sí" required /> Sí</label><label><input type="radio" name="previousExperience" value="No" /> No</label></fieldset>
+          </>}
+
+          {collaborationType === 'brand' && <>
+            <label>¿Qué tipo de activación o alianza tienes en mente? *<textarea name="proposal" required placeholder="Cuéntanos la idea, objetivo de marca y público al que quieres llegar" rows={5} /></label>
+            <label>Producto, servicio o campaña relacionada<input name="campaign" placeholder="Nombre o breve descripción" /></label>
+          </>}
+
+          {collaborationType === 'editorial' && <>
+            <label>Libro, autora o proyecto editorial *<input name="literaryProject" required placeholder="Título, autora o sello editorial" /></label>
+            <label>¿Qué experiencia te gustaría crear? *<textarea name="proposal" required placeholder="Presentación, conversación, firma, club de lectura u otra propuesta" rows={5} /></label>
+          </>}
+
+          {collaborationType === 'other' && <label>Cuéntanos tu idea de colaboración *<textarea name="proposal" required placeholder="Describe la propuesta, sus objetivos y cómo imaginas trabajar con Gin & Novels" rows={6} /></label>}
+
+          <label>Honorarios, presupuesto o modelo de colaboración propuesto<textarea name="collaborationModel" placeholder="Honorarios fijos, porcentaje de ventas, intercambio, propuesta abierta…" rows={3} /></label>
+          <label>¿Tienes una fecha o temporada en mente?<input name="preferredDate" placeholder="Ej. Primavera 2027, fecha flexible…" /></label>
+          <label>¿Hay algo más que debamos saber?<textarea name="additionalNotes" placeholder="Comparte cualquier detalle o enlace adicional" rows={3} /></label>
+        </div>
+
+        <div className="form-submit">
+          <p>Al enviar, confirmas que la información proporcionada es correcta y autorizas a Gin &amp; Novels a contactarte sobre esta propuesta.</p>
+          <button className="button" type="submit">Revisar y enviar propuesta <ArrowRight size={16} /></button>
+        </div>
+      </form>
     </section>
   )
 }
@@ -458,10 +582,16 @@ function Home({ navigate, onAuth, hasAccess, onCourseAction }: { navigate: (page
         <div className="hero-content">
           <p className="eyebrow">ARTE PARA HABITARTE</p>
           <h1>CULTURA . CREATIVIDAD . CONEXIÓN<br /><em>Está esperando espacio.</em></h1>
-          <p className="hero-copy">MARKETING PENDIENTE DE ENTREGAR POR PARTE DE GEORGINA</p>
           <div className="hero-actions"><button className="button" onClick={() => navigate('courses')}>Explorar cursos <ArrowRight size={17} /></button><button className="button ghost" onClick={() => document.getElementById('nosotras')?.scrollIntoView({ behavior: 'smooth' })}>Conocer la historia</button></div>
         </div>
-        <div className="scroll-note"><span>DESCUBRE</span><ChevronRight size={9} /></div>
+        <button
+          className="scroll-cue"
+          type="button"
+          aria-label="Ir a la siguiente sección"
+          onClick={() => document.getElementById('nosotras')?.scrollIntoView({ behavior: 'smooth' })}
+        >
+          <span className="scroll-cue-track" aria-hidden="true"><span /></span>
+        </button>
       </section>
 
       <section className="manifesto" id="nosotras">
