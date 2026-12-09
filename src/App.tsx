@@ -1,5 +1,7 @@
-import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
+import type { User as SupabaseUser } from '@supabase/supabase-js'
+import { supabase, supabaseConfigured } from './lib/supabase'
 import {
   ArrowLeft,
   ArrowRight,
@@ -26,10 +28,20 @@ import {
 type Page = 'home' | 'literary-experiences' | 'creative-experiences' | 'contact' | 'courses' | 'course' | `lesson${number}`
 type AuthMode = 'login' | 'signup'
 type CourseId = 'watercolor' | 'ink' | 'color'
+type AppRole = 'member' | 'admin'
 
 const SIGNUP_PROMPT_DISMISSED_AT = 'gn-signup-prompt-dismissed-at'
 const SIGNUP_PROMPT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000
 const SIGNUP_PROMPT_DELAY_MS = 8_000
+
+const displayNameForUser = (user: SupabaseUser) => {
+  const metadata = user.user_metadata as Record<string, unknown>
+  const name = metadata.full_name || metadata.name || metadata.display_name
+  if (typeof name === 'string' && name.trim()) return name.trim()
+  return user.email?.split('@')[0] || 'Artista'
+}
+
+const authRedirectUrl = () => `${window.location.origin}/#/`
 
 type Lesson = {
   id: number
@@ -114,7 +126,10 @@ function App() {
   const [authPromptAuto, setAuthPromptAuto] = useState(false)
   const [purchaseModal, setPurchaseModal] = useState<CourseId | null>(null)
   const [pendingPurchase, setPendingPurchase] = useState<CourseId | null>(null)
-  const [userName, setUserName] = useState(() => localStorage.getItem('gn-user') || '')
+  const [userId, setUserId] = useState('')
+  const [userName, setUserName] = useState('')
+  const [userRole, setUserRole] = useState<AppRole>('member')
+  const [authReady, setAuthReady] = useState(false)
   const [purchases, setPurchases] = useState<CourseId[]>(() => {
     try { return JSON.parse(localStorage.getItem('gn-purchases') || '[]') }
     catch { return [] }
@@ -131,7 +146,56 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (page !== 'home' || userName || authMode) return
+    if (!supabase) {
+      setAuthReady(true)
+      return
+    }
+
+    let active = true
+    const applyUser = (user: SupabaseUser | null) => {
+      if (!active) return
+      setUserId(user?.id ?? '')
+      setUserName(user ? displayNameForUser(user) : '')
+      setAuthReady(true)
+      if (user) {
+        localStorage.setItem(SIGNUP_PROMPT_DISMISSED_AT, String(Date.now()))
+        setAuthPromptAuto(false)
+        setAuthMode(null)
+      }
+    }
+
+    void supabase.auth.getSession().then(({ data }) => applyUser(data.session?.user ?? null))
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      applyUser(session?.user ?? null)
+    })
+
+    return () => {
+      active = false
+      subscription.unsubscribe()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!supabase || !userId) {
+      setUserRole('member')
+      return
+    }
+
+    let active = true
+    void supabase
+      .from('user_roles')
+      .select('role')
+      .eq('user_id', userId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (active) setUserRole(data?.role === 'admin' ? 'admin' : 'member')
+      })
+
+    return () => { active = false }
+  }, [userId])
+
+  useEffect(() => {
+    if (!authReady || page !== 'home' || userName || authMode) return
 
     const dismissedAt = Number(localStorage.getItem(SIGNUP_PROMPT_DISMISSED_AT) || 0)
     if (Date.now() - dismissedAt < SIGNUP_PROMPT_COOLDOWN_MS) return
@@ -142,7 +206,7 @@ function App() {
     }, SIGNUP_PROMPT_DELAY_MS)
 
     return () => window.clearTimeout(timer)
-  }, [page, userName, authMode])
+  }, [authReady, page, userName, authMode])
 
   const openAuth = (mode: AuthMode) => {
     setAuthPromptAuto(false)
@@ -178,9 +242,9 @@ function App() {
     localStorage.setItem('gn-progress', JSON.stringify(next))
   }
 
-  const saveUser = (name: string) => {
-    setUserName(name)
-    localStorage.setItem('gn-user', name)
+  const saveUser = (user: SupabaseUser) => {
+    setUserId(user.id)
+    setUserName(displayNameForUser(user))
     localStorage.setItem(SIGNUP_PROMPT_DISMISSED_AT, String(Date.now()))
     setAuthPromptAuto(false)
     setAuthMode(null)
@@ -192,6 +256,14 @@ function App() {
       }
       setPendingPurchase(null)
     }
+  }
+
+  const logout = async () => {
+    if (supabase) await supabase.auth.signOut()
+    setUserId('')
+    setUserName('')
+    setUserRole('member')
+    localStorage.setItem(SIGNUP_PROMPT_DISMISSED_AT, String(Date.now()))
   }
 
   const requestPurchase = (id: CourseId) => {
@@ -225,11 +297,7 @@ function App() {
   return (
     <div className="app-shell">
       <Announcement />
-      <Header page={page} navigate={navigate} userName={userName} onAuth={openAuth} onLogout={() => {
-        localStorage.removeItem('gn-user')
-        localStorage.setItem(SIGNUP_PROMPT_DISMISSED_AT, String(Date.now()))
-        setUserName('')
-      }} />
+      <Header page={page} navigate={navigate} userName={userName} userRole={userRole} onAuth={openAuth} onLogout={logout} />
       <main>
         {page === 'home' && <Home navigate={navigate} onAuth={openAuth} hasAccess={canAccessWatercolor} onCourseAction={() => openOrPurchase('watercolor')} />}
         {page === 'literary-experiences' && <LiteraryExperiencesPage />}
@@ -250,10 +318,11 @@ function Announcement() {
   return <div className="announcement"><Sparkles size={14} /> TU CREATIVIDAD TAMBIÉN MERECE UN LUGAR DONDE CRECER <Sparkles size={14} /></div>
 }
 
-function Header({ page, navigate, userName, onAuth, onLogout }: {
+function Header({ page, navigate, userName, userRole, onAuth, onLogout }: {
   page: Page
   navigate: (page: Page) => void
   userName: string
+  userRole: AppRole
   onAuth: (mode: AuthMode) => void
   onLogout: () => void
 }) {
@@ -281,12 +350,12 @@ function Header({ page, navigate, userName, onAuth, onLogout }: {
           </a>
         ))}
         <div className="mobile-account">
-          {userName ? <><span><User size={16} /> Hola, {userName.split(' ')[0]}</span><button onClick={onLogout}>Cerrar sesión</button></> : <><button onClick={() => onAuth('login')}>Iniciar sesión</button><button onClick={() => onAuth('signup')}>Crear cuenta</button></>}
+          {userName ? <><span><User size={16} /> Hola, {userName.split(' ')[0]} {userRole === 'admin' && <b className="admin-badge">Administrador</b>}</span><button onClick={onLogout}>Cerrar sesión</button></> : <><button onClick={() => onAuth('login')}>Iniciar sesión</button><button onClick={() => onAuth('signup')}>Crear cuenta</button></>}
         </div>
       </nav>
       <div className="header-actions">
         {userName ? (
-          <div className="user-pill"><span><User size={16} /> Hola, {userName.split(' ')[0]}</span><button onClick={onLogout}>Salir</button></div>
+          <div className="user-pill"><span><User size={16} /> Hola, {userName.split(' ')[0]} {userRole === 'admin' && <b className="admin-badge">Admin</b>}</span><button onClick={onLogout}>Salir</button></div>
         ) : (
           <><button className="text-button" onClick={() => onAuth('login')}>Iniciar sesión</button><button className="button small" onClick={() => onAuth('signup')}>Crear cuenta</button></>
         )}
@@ -690,13 +759,72 @@ function LessonPage({ lessonId, completed, toggleLesson, navigate, userName }: {
   )
 }
 
-function AuthModal({ mode, setMode, close, saveUser }: { mode: AuthMode, setMode: (mode: AuthMode) => void, close: () => void, saveUser: (name: string) => void }) {
+function AuthModal({ mode, setMode, close, saveUser }: { mode: AuthMode, setMode: (mode: AuthMode) => void, close: () => void, saveUser: (user: SupabaseUser) => void }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const displayName = useMemo(() => mode === 'signup' ? name.trim() : email.split('@')[0] || 'Artista', [mode, name, email])
-  const submit = (event: FormEvent) => { event.preventDefault(); saveUser(displayName || 'Artista') }
-  const continueWith = (provider: 'Google' | 'Apple') => saveUser(provider === 'Google' ? 'Lectora Google' : 'Lectora Apple')
+  const [submitting, setSubmitting] = useState(false)
+  const [authError, setAuthError] = useState('')
+  const [authNotice, setAuthNotice] = useState('')
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setAuthError('')
+    setAuthNotice('')
+    if (!supabase) {
+      setAuthError('La conexión con Supabase todavía no está configurada.')
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      if (mode === 'signup') {
+        const { data, error } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            data: { full_name: name.trim() },
+            emailRedirectTo: authRedirectUrl(),
+          },
+        })
+        if (error) throw error
+        if (data.session && data.user) saveUser(data.user)
+        else setAuthNotice('Te enviamos un correo para confirmar tu cuenta. Ábrelo para completar el registro.')
+      } else {
+        const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
+        if (error) throw error
+        if (data.user) saveUser(data.user)
+      }
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'No pudimos completar la solicitud. Inténtalo de nuevo.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const continueWith = async (provider: 'google' | 'apple') => {
+    setAuthError('')
+    setAuthNotice('')
+    if (!supabase) {
+      setAuthError('La conexión con Supabase todavía no está configurada.')
+      return
+    }
+
+    setSubmitting(true)
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: authRedirectUrl() },
+    })
+    if (error) {
+      setAuthError(error.message)
+      setSubmitting(false)
+    }
+  }
+
+  useEffect(() => {
+    setAuthError('')
+    setAuthNotice('')
+  }, [mode])
 
   useEffect(() => {
     const dismissOnEscape = (event: KeyboardEvent) => event.key === 'Escape' && close()
@@ -713,11 +841,11 @@ function AuthModal({ mode, setMode, close, saveUser }: { mode: AuthMode, setMode
         <h2>{mode === 'signup' ? <>Tu próxima historia<br /><em>empieza aquí.</em></> : <>Continúa donde<br /><em>lo dejaste.</em></>}</h2>
         <p>{mode === 'signup' ? 'Guarda tus experiencias, cursos y descubrimientos en un solo lugar.' : 'Ingresa a tu espacio creativo.'}</p>
         <div className="social-auth" aria-label={mode === 'signup' ? 'Opciones para crear cuenta' : 'Opciones para iniciar sesión'}>
-          <button type="button" onClick={() => continueWith('Google')}>
+          <button type="button" onClick={() => void continueWith('google')} disabled={submitting}>
             <span className="google-mark" aria-hidden="true">G</span>
             {mode === 'signup' ? 'Crear cuenta con Google' : 'Continuar con Google'}
           </button>
-          <button type="button" onClick={() => continueWith('Apple')}>
+          <button type="button" onClick={() => void continueWith('apple')} disabled={submitting}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.05 12.54c-.02-2.24 1.83-3.33 1.92-3.38a4.13 4.13 0 0 0-3.25-1.76c-1.37-.14-2.7.82-3.4.82-.72 0-1.8-.8-2.97-.78a4.3 4.3 0 0 0-3.62 2.2c-1.58 2.74-.4 6.76 1.11 8.98.76 1.08 1.64 2.29 2.8 2.24 1.14-.05 1.56-.72 2.94-.72 1.36 0 1.76.72 2.95.7 1.22-.02 1.99-1.08 2.72-2.17.88-1.24 1.23-2.47 1.24-2.53a3.9 3.9 0 0 1-2.44-3.6ZM14.83 5.95a4 4 0 0 0 .92-2.87 4.08 4.08 0 0 0-2.65 1.36 3.8 3.8 0 0 0-.95 2.76 3.37 3.37 0 0 0 2.68-1.25Z" /></svg>
             {mode === 'signup' ? 'Crear cuenta con Apple' : 'Continuar con Apple'}
           </button>
@@ -727,9 +855,11 @@ function AuthModal({ mode, setMode, close, saveUser }: { mode: AuthMode, setMode
           {mode === 'signup' && <label>Nombre<input value={name} onChange={(event) => setName(event.target.value)} placeholder="¿Cómo te llamamos?" required /></label>}
           <label>Correo electrónico<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="hola@ejemplo.com" required /></label>
           <label>Contraseña<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Mínimo 6 caracteres" minLength={6} required /></label>
-          <button className="button full" type="submit">{mode === 'signup' ? 'Crear mi cuenta' : 'Entrar a mi cuenta'} <ArrowRight size={17} /></button>
+          {authError && <p className="form-error" role="alert">{authError}</p>}
+          {authNotice && <p className="form-success" role="status">{authNotice}</p>}
+          <button className="button full" type="submit" disabled={submitting}>{submitting ? 'Conectando…' : mode === 'signup' ? 'Crear mi cuenta' : 'Entrar a mi cuenta'} {!submitting && <ArrowRight size={17} />}</button>
         </form>
-        <small className="demo-note">Demo local: tus datos no se envían ni se guardan en una base de datos.</small>
+        <small className="demo-note">{supabaseConfigured ? 'Cuenta y sesión protegidas con Supabase Auth.' : 'Autenticación no configurada en este entorno.'}</small>
         <p className="auth-switch">{mode === 'signup' ? '¿Ya tienes cuenta?' : '¿Aún no tienes cuenta?'} <button onClick={() => setMode(mode === 'signup' ? 'login' : 'signup')}>{mode === 'signup' ? 'Inicia sesión' : 'Regístrate'}</button></p>
       </div>
     </div>

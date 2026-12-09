@@ -45,6 +45,7 @@ em { color: var(--mulberry); font-weight: 400; }
 .user-pill { display: flex; gap: 14px; align-items: center; font-size: 12px; }
 .user-pill span { display: flex; align-items: center; gap: 6px; }
 .user-pill button { border: 0; background: none; color: var(--mulberry); text-decoration: underline; }
+.admin-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 2px 7px; border: 1px solid rgba(95,34,69,.25); border-radius: 999px; background: rgba(95,34,69,.08); color: var(--merlot); font-size: 8px; line-height: 1; letter-spacing: .08em; text-transform: uppercase; }
 
 .new-section-page { min-height: calc(100vh - 122px); padding: clamp(70px, 9vw, 140px) 6vw; display: grid; place-items: center; position: relative; overflow: hidden; background: var(--cream); isolation: isolate; }
 .new-section-page::before { content: ''; position: absolute; inset: 22px; border: 1px solid var(--line); pointer-events: none; }
@@ -339,6 +340,7 @@ em { color: var(--mulberry); font-weight: 400; }
 .upload-button { position: relative; white-space: nowrap; }
 .upload-button input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .form-error { color: #9d2144; font-size: 12px; background: #f6e5e9; padding: 12px 15px; }
+.form-success { color: #315f4c; font-size: 12px; line-height: 1.5; background: #e7f2ec; padding: 12px 15px; margin: 12px 0; text-transform: none; letter-spacing: 0; }
 .empty-portfolio { min-height: 240px; border: 1px dashed rgba(95,34,69,.28); background: rgba(240,235,231,.45); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 35px; color: #856d79; }
 .empty-portfolio svg { color: var(--rose); margin-bottom: 16px; }
 .empty-portfolio h3 { color: var(--merlot); font-size: 25px; margin-bottom: 8px; }
@@ -388,6 +390,7 @@ em { color: var(--mulberry); font-weight: 400; }
 .social-auth { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; }
 .social-auth button { min-height: 48px; padding: 0 12px; display: flex; align-items: center; justify-content: center; gap: 9px; border: 1px solid rgba(95,34,69,.22); background: #fff; color: var(--ink); font-size: 11px; transition: border-color .2s, background .2s, transform .2s; }
 .social-auth button:hover { transform: translateY(-1px); border-color: var(--merlot); background: #fdfbfa; }
+.social-auth button:disabled, .auth-modal .button:disabled { cursor: wait; opacity: .65; transform: none; }
 .social-auth svg, .google-mark { width: 18px; height: 18px; flex: 0 0 18px; }
 .google-mark { display: grid; place-items: center; color: #4285f4; font: 600 17px/1 Arial, sans-serif; }
 .auth-divider { margin: 20px 0 0; display: flex; align-items: center; gap: 12px; color: #9a8691; font-size: 9px; letter-spacing: .12em; text-transform: uppercase; }
