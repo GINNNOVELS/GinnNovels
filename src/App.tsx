@@ -2,37 +2,131 @@ import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 import { supabase, supabaseConfigured } from './lib/supabase'
+import type { ReportRow } from './lib/adminPdf'
+import { TeacherDashboard, TeacherManagement } from './Teaching'
 import {
+  AudioLines,
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   BookOpen,
+  Calculator,
   Check,
   Clock3,
+  Download,
   Feather,
   Heart,
   Image as ImageIcon,
   LockKeyhole,
   MessageCircle,
+  Mic,
   Palette,
   Play,
+  Radio,
+  Save,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Tags,
   Trash2,
   Upload,
   User,
+  Users,
   X,
 } from 'lucide-react'
 
-type Page = 'home' | 'literary-experiences' | 'creative-experiences' | 'contact' | 'courses' | 'course' | `lesson${number}`
+type Page = 'home' | 'literary-experiences' | 'creative-experiences' | 'sound-experiences' | 'contact' | 'courses' | 'course' | 'admin' | 'teaching' | 'my-courses' | `lesson${number}`
 type AuthMode = 'login' | 'signup'
 type CourseId = 'watercolor' | 'ink' | 'color'
-type AppRole = 'member' | 'admin'
+type AppRole = 'member' | 'teacher' | 'admin'
 type CollaborationType = 'creative' | 'brand' | 'editorial' | 'other'
+
+type CourseRecord = {
+  id: CourseId
+  title: string
+  subtitle: string
+  description: string
+  price: number
+  salePrice: number | null
+  saleStartsAt: string | null
+  saleEndsAt: string | null
+  status: 'draft' | 'published' | 'hidden' | 'coming_soon'
+  level: string
+  sortOrder: number
+}
+
+type AdminStudent = {
+  user_id: string | null
+  email: string
+  full_name: string | null
+  created_at: string
+  course_ids: string[]
+  is_registered: boolean
+}
+
+type CommissionCalculation = {
+  collaborator: string
+  period: string
+  sales: number
+  refunds: number
+  rate: number
+  bonus: number
+}
+
+type FinanceReport = {
+  period: string
+  grossIncome: number
+  refunds: number
+  operatingExpenses: number
+  commissions: number
+  taxes: number
+}
 
 const SIGNUP_PROMPT_DISMISSED_AT = 'gn-signup-prompt-dismissed-at'
 const SIGNUP_PROMPT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000
 const SIGNUP_PROMPT_DELAY_MS = 8_000
+const PENDING_PURCHASE_KEY = 'gn-pending-purchase'
+const PURCHASES_STORAGE_BASE = 'gn-purchases'
+const PROGRESS_STORAGE_BASE = 'gn-progress'
+const COMMENTS_STORAGE_PREFIX = 'gn-lesson'
+
+const userStorageKey = (base: string, userId: string) => `${base}:${userId}`
+
+const formatMoney = (value: number) => new Intl.NumberFormat('es-MX', {
+  style: 'currency', currency: 'MXN', maximumFractionDigits: 2,
+}).format(Number.isFinite(value) ? value : 0)
+
+const downloadCsv = (filename: string, rows: (string | number)[][]) => {
+  const csv = rows.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n')
+  const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+const readUserJson = <T,>(base: string, userId: string, fallback: T): T => {
+  if (!userId) return fallback
+  try {
+    return (JSON.parse(localStorage.getItem(userStorageKey(base, userId)) || 'null') as T | null) ?? fallback
+  } catch {
+    return fallback
+  }
+}
+
+const isCourseId = (value: string | null): value is CourseId =>
+  value === 'watercolor' || value === 'ink' || value === 'color'
+
+const readPendingPurchase = (): CourseId | null => {
+  const value = sessionStorage.getItem(PENDING_PURCHASE_KEY)
+  return isCourseId(value) ? value : null
+}
+
+const writePendingPurchase = (id: CourseId | null) => {
+  if (id) sessionStorage.setItem(PENDING_PURCHASE_KEY, id)
+  else sessionStorage.removeItem(PENDING_PURCHASE_KEY)
+}
 
 const displayNameForUser = (user: SupabaseUser) => {
   const metadata = user.user_metadata as Record<string, unknown>
@@ -41,7 +135,73 @@ const displayNameForUser = (user: SupabaseUser) => {
   return user.email?.split('@')[0] || 'Artista'
 }
 
-const authRedirectUrl = () => `${window.location.origin}/#/`
+const authRedirectUrl = () => `${window.location.origin}/`
+
+const friendlyAuthError = (error: unknown): string => {
+  const record = error && typeof error === 'object' ? error as Record<string, unknown> : null
+  const message = error instanceof Error
+    ? error.message
+    : typeof record?.message === 'string'
+      ? record.message
+      : typeof record?.details === 'string'
+        ? record.details
+        : String(error || '')
+  const normalized = message.toLowerCase()
+
+  if (normalized.includes('invalid login credentials')) {
+    return 'Correo o contraseña incorrectos.'
+  }
+  if (normalized.includes('email not confirmed')) {
+    return 'Tu correo aún no ha sido confirmado. Revisa tu bandeja de entrada o spam.'
+  }
+  if (normalized.includes('already registered') || normalized.includes('already been registered')) {
+    return 'Ya existe una cuenta con este correo. Inicia sesión para entrar.'
+  }
+  if (normalized.includes('password should be at least')) {
+    return 'La contraseña debe tener al menos 8 caracteres.'
+  }
+  if (normalized.includes('unable to validate email') || normalized.includes('invalid email')) {
+    return 'Ingresa un correo electrónico válido.'
+  }
+  if (normalized.includes('new password should be different')) {
+    return 'La nueva contraseña debe ser diferente a la actual.'
+  }
+  if (normalized.includes('rate limit') || normalized.includes('too many requests') || normalized.includes('only request this after')) {
+    return 'Has hecho varios intentos seguidos. Espera unos segundos e inténtalo de nuevo.'
+  }
+  if (normalized.includes('signup is disabled') || normalized.includes('signups not allowed')) {
+    return 'El registro de cuentas nuevas está deshabilitado en este momento.'
+  }
+  return message || 'No pudimos completar la solicitud. Inténtalo de nuevo.'
+}
+
+const extractAuthUrlError = () => {
+  const hashParams = new URLSearchParams(window.location.hash.replace(/^#\/?/, ''))
+  const searchParams = new URLSearchParams(window.location.search)
+  return (
+    searchParams.get('error_description') ||
+    hashParams.get('error_description') ||
+    searchParams.get('error') ||
+    hashParams.get('error') ||
+    ''
+  )
+}
+
+const cleanAuthCallbackUrl = () => {
+  const hasAuthHash =
+    window.location.hash.includes('access_token=') ||
+    window.location.hash.includes('refresh_token=') ||
+    window.location.hash.includes('error=') ||
+    window.location.hash.includes('error_description=')
+  const hasAuthSearch =
+    window.location.search.includes('code=') ||
+    window.location.search.includes('error=') ||
+    window.location.search.includes('error_description=')
+
+  if (hasAuthHash || hasAuthSearch) {
+    window.history.replaceState(null, '', `${window.location.pathname}#/`)
+  }
+}
 
 type Lesson = {
   id: number
@@ -64,6 +224,7 @@ type Comment = {
 
 type PortfolioItem = {
   id: string
+  userId?: string
   lessonId?: number
   name: string
   createdAt: string
@@ -85,10 +246,18 @@ const lessons: Lesson[] = [
 
 const sharedWatercolorVideoId = 'gwY9BQA8_xA'
 
-const courseInfo: Record<CourseId, { title: string, subtitle: string, price: number }> = {
-  watercolor: { title: 'Acuarela botánica', subtitle: 'Pinta tu propio jardín', price: 799 },
-  ink: { title: 'Tinta y observación', subtitle: 'Cuaderno de artista', price: 649 },
-  color: { title: 'Color sin miedo', subtitle: 'Teoría del color sensible', price: 599 },
+const defaultCourseCatalog: Record<CourseId, CourseRecord> = {
+  watercolor: { id: 'watercolor', title: 'Acuarela botánica', subtitle: 'Pinta tu propio jardín', description: 'De las primeras mezclas a tu propio jardín pintado.', price: 799, salePrice: null, saleStartsAt: null, saleEndsAt: null, status: 'published', level: 'Nivel inicial', sortOrder: 1 },
+  ink: { id: 'ink', title: 'Tinta y observación', subtitle: 'Cuaderno de artista', description: 'Una práctica cotidiana para mirar con más atención.', price: 649, salePrice: null, saleStartsAt: null, saleEndsAt: null, status: 'published', level: 'Nivel inicial', sortOrder: 2 },
+  color: { id: 'color', title: 'Color sin miedo', subtitle: 'Teoría del color sensible', description: 'Paletas expresivas para contar lo que todavía no tiene palabras.', price: 599, salePrice: null, saleStartsAt: null, saleEndsAt: null, status: 'published', level: 'Nivel inicial', sortOrder: 3 },
+}
+
+const currentCoursePrice = (course: CourseRecord) => {
+  if (course.salePrice == null) return course.price
+  const now = Date.now()
+  const starts = course.saleStartsAt ? new Date(course.saleStartsAt).getTime() : -Infinity
+  const ends = course.saleEndsAt ? new Date(course.saleEndsAt).getTime() : Infinity
+  return now >= starts && now <= ends ? course.salePrice : course.price
 }
 
 const courseBotanicalAssets = [
@@ -110,12 +279,16 @@ const pageFromHash = (): Page => {
   const lessonMatch = window.location.hash.match(/^#\/curso\/acuarela-botanica\/leccion-(\d+)$/)
   if (lessonMatch) {
     const lessonId = Number(lessonMatch[1])
-    if (lessonId >= 1 && lessonId <= lessons.length) return `lesson${lessonId}`
+    if (lessonId >= 1 && lessonId <= 99) return `lesson${lessonId}`
   }
   if (window.location.hash === '#/curso/acuarela-botanica') return 'course'
   if (window.location.hash === '#/cursos') return 'courses'
+  if (window.location.hash === '#/admin') return 'admin'
+  if (window.location.hash === '#/profesores') return 'teaching'
+  if (window.location.hash === '#/mis-cursos') return 'my-courses'
   if (window.location.hash === '#/experiencias-literarias') return 'literary-experiences'
   if (window.location.hash === '#/experiencias-creativas') return 'creative-experiences'
+  if (window.location.hash === '#/experiencias-sonoras') return 'sound-experiences'
   if (window.location.hash === '#/colabora-con-nosotros' || window.location.hash === '#/contacto') return 'contact'
   return 'home'
 }
@@ -123,21 +296,22 @@ const pageFromHash = (): Page => {
 function App() {
   const [page, setPage] = useState<Page>(pageFromHash)
   const [authMode, setAuthMode] = useState<AuthMode | null>(null)
+  const [authCallbackError, setAuthCallbackError] = useState('')
   const [authPromptAuto, setAuthPromptAuto] = useState(false)
   const [purchaseModal, setPurchaseModal] = useState<CourseId | null>(null)
-  const [pendingPurchase, setPendingPurchase] = useState<CourseId | null>(null)
+  const [currentUser, setCurrentUser] = useState<SupabaseUser | null>(null)
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [recoveryMode, setRecoveryMode] = useState(false)
   const [userId, setUserId] = useState('')
   const [userName, setUserName] = useState('')
-  const [userRole, setUserRole] = useState<AppRole>('member')
+  const [roleSession, setRoleSession] = useState<{ userId: string, role: AppRole } | null>(null)
+  const userRole = roleSession?.userId === userId ? roleSession.role : 'member'
   const [authReady, setAuthReady] = useState(false)
-  const [purchases, setPurchases] = useState<CourseId[]>(() => {
-    try { return JSON.parse(localStorage.getItem('gn-purchases') || '[]') }
-    catch { return [] }
-  })
-  const [completed, setCompleted] = useState<number[]>(() => {
-    try { return JSON.parse(localStorage.getItem('gn-progress') || '[]') }
-    catch { return [] }
-  })
+  const [courseAccess, setCourseAccess] = useState<{ userId: string, ids: CourseId[] } | null>(null)
+  const purchases = courseAccess?.userId === userId ? courseAccess.ids : []
+  const [completed, setCompleted] = useState<number[]>([])
+  const [courseCatalog, setCourseCatalog] = useState<Record<CourseId, CourseRecord>>(defaultCourseCatalog)
+  const [courseLessons, setCourseLessons] = useState<Lesson[]>(lessons)
 
   useEffect(() => {
     const sync = () => setPage(pageFromHash())
@@ -152,8 +326,10 @@ function App() {
     }
 
     let active = true
+    const urlError = extractAuthUrlError()
     const applyUser = (user: SupabaseUser | null) => {
       if (!active) return
+      setCurrentUser(user)
       setUserId(user?.id ?? '')
       setUserName(user ? displayNameForUser(user) : '')
       setAuthReady(true)
@@ -161,12 +337,29 @@ function App() {
         localStorage.setItem(SIGNUP_PROMPT_DISMISSED_AT, String(Date.now()))
         setAuthPromptAuto(false)
         setAuthMode(null)
+        setAuthCallbackError('')
+      } else {
+        setCourseAccess(null)
+        setCompleted([])
       }
     }
 
-    void supabase.auth.getSession().then(({ data }) => applyUser(data.session?.user ?? null))
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!active) return
+      applyUser(data.session?.user ?? null)
+      if (urlError && !data.session?.user) {
+        setAuthCallbackError(friendlyAuthError(new Error(urlError)))
+        setAuthMode('login')
+      }
+      cleanAuthCallbackUrl()
+    })
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       applyUser(session?.user ?? null)
+      if (event === 'PASSWORD_RECOVERY' && session?.user) {
+        setRecoveryMode(true)
+        setAccountOpen(true)
+      }
     })
 
     return () => {
@@ -176,8 +369,83 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (!authReady || !userId) return
+    let active = true
+    const localPurchases = readUserJson<CourseId[]>(PURCHASES_STORAGE_BASE, userId, [])
+    setCourseAccess({ userId, ids: localPurchases })
+    setCompleted(readUserJson<number[]>(PROGRESS_STORAGE_BASE, userId, []))
+
+    if (supabase) {
+      void supabase
+        .from('course_enrollments')
+        .select('course_id')
+        .eq('user_id', userId)
+        .then(({ data }) => {
+          if (!active) return
+          const granted = (data || []).map((row) => row.course_id).filter(isCourseId)
+          const currentLocalPurchases = readUserJson<CourseId[]>(PURCHASES_STORAGE_BASE, userId, [])
+          setCourseAccess({ userId, ids: Array.from(new Set([...currentLocalPurchases, ...granted])) })
+        })
+    }
+
+    const pending = readPendingPurchase()
+    if (pending) {
+      writePendingPurchase(null)
+      if (localPurchases.includes(pending)) {
+        if (pending === 'watercolor') navigate('course')
+      } else {
+        setPurchaseModal(pending)
+      }
+    }
+    return () => { active = false }
+  }, [authReady, userId])
+
+  useEffect(() => {
+    if (!supabase) return
+    void Promise.all([
+      supabase.from('courses').select('*').order('sort_order'),
+      supabase.from('course_lessons').select('*').eq('course_id', 'watercolor').order('position'),
+    ]).then(([coursesResult, lessonsResult]) => {
+      if (coursesResult.data?.length) {
+        const next = { ...defaultCourseCatalog }
+        for (const row of coursesResult.data) {
+          const courseId = String(row.id)
+          if (!isCourseId(courseId)) continue
+          next[courseId] = {
+            id: courseId,
+            title: row.title,
+            subtitle: row.subtitle,
+            description: row.description,
+            price: Number(row.price),
+            salePrice: row.sale_price == null ? null : Number(row.sale_price),
+            saleStartsAt: row.sale_starts_at,
+            saleEndsAt: row.sale_ends_at,
+            status: row.status,
+            level: row.level,
+            sortOrder: row.sort_order,
+          }
+        }
+        setCourseCatalog(next)
+      }
+      if (lessonsResult.data?.length) {
+        setCourseLessons(lessonsResult.data.map((row) => ({
+          id: row.position,
+          videoId: row.video_id || undefined,
+          title: row.title,
+          duration: row.duration,
+          description: row.description,
+          headline: [row.headline_primary, row.headline_secondary],
+          intro: row.intro,
+          reflection: [row.reflection_primary, row.reflection_secondary],
+          points: [row.point_one, row.point_two, row.point_three],
+        })))
+      }
+    })
+  }, [userRole])
+
+  useEffect(() => {
     if (!supabase || !userId) {
-      setUserRole('member')
+      setRoleSession(null)
       return
     }
 
@@ -188,7 +456,9 @@ function App() {
       .eq('user_id', userId)
       .maybeSingle()
       .then(({ data }) => {
-        if (active) setUserRole(data?.role === 'admin' ? 'admin' : 'member')
+        if (!active) return
+        const role = data?.role === 'admin' || data?.role === 'teacher' ? data.role : 'member'
+        setRoleSession({ userId, role })
       })
 
     return () => { active = false }
@@ -209,14 +479,14 @@ function App() {
   }, [authReady, page, userName, authMode])
 
   const openAuth = (mode: AuthMode) => {
+    setAuthCallbackError('')
     setAuthPromptAuto(false)
     setAuthMode(mode)
   }
 
   const closeAuth = () => {
-    if (authPromptAuto) {
-      localStorage.setItem(SIGNUP_PROMPT_DISMISSED_AT, String(Date.now()))
-    }
+    localStorage.setItem(SIGNUP_PROMPT_DISMISSED_AT, String(Date.now()))
+    setAuthCallbackError('')
     setAuthPromptAuto(false)
     setAuthMode(null)
   }
@@ -225,9 +495,13 @@ function App() {
     const routes: Partial<Record<Page, string>> = {
       home: '#/',
       courses: '#/cursos',
+      admin: '#/admin',
+      teaching: '#/profesores',
+      'my-courses': '#/mis-cursos',
       course: '#/curso/acuarela-botanica',
       'literary-experiences': '#/experiencias-literarias',
       'creative-experiences': '#/experiencias-creativas',
+      'sound-experiences': '#/experiencias-sonoras',
       contact: '#/colabora-con-nosotros',
     }
     window.location.hash = next.startsWith('lesson')
@@ -237,39 +511,41 @@ function App() {
   }
 
   const toggleLesson = (id: number) => {
+    if (!userId) return
     const next = completed.includes(id) ? completed.filter((item) => item !== id) : [...completed, id]
     setCompleted(next)
-    localStorage.setItem('gn-progress', JSON.stringify(next))
+    localStorage.setItem(userStorageKey(PROGRESS_STORAGE_BASE, userId), JSON.stringify(next))
   }
 
   const saveUser = (user: SupabaseUser) => {
+    setCurrentUser(user)
     setUserId(user.id)
     setUserName(displayNameForUser(user))
     localStorage.setItem(SIGNUP_PROMPT_DISMISSED_AT, String(Date.now()))
+    setAuthCallbackError('')
     setAuthPromptAuto(false)
     setAuthMode(null)
-    if (pendingPurchase) {
-      if (purchases.includes(pendingPurchase)) {
-        if (pendingPurchase === 'watercolor') navigate('course')
-      } else {
-        setPurchaseModal(pendingPurchase)
-      }
-      setPendingPurchase(null)
-    }
   }
 
   const logout = async () => {
     if (supabase) await supabase.auth.signOut()
+    writePendingPurchase(null)
+    setAccountOpen(false)
+    setRecoveryMode(false)
+    setPurchaseModal(null)
+    setCurrentUser(null)
     setUserId('')
     setUserName('')
-    setUserRole('member')
+    setRoleSession(null)
+    setCourseAccess(null)
+    setCompleted([])
     localStorage.setItem(SIGNUP_PROMPT_DISMISSED_AT, String(Date.now()))
   }
 
   const requestPurchase = (id: CourseId) => {
     if (!userName) {
-      setPendingPurchase(id)
-      setAuthMode('login')
+      writePendingPurchase(id)
+      openAuth('login')
       return
     }
     setPurchaseModal(id)
@@ -284,9 +560,10 @@ function App() {
   }
 
   const confirmPurchase = (id: CourseId) => {
+    if (!userId) return
     const next = purchases.includes(id) ? purchases : [...purchases, id]
-    setPurchases(next)
-    localStorage.setItem('gn-purchases', JSON.stringify(next))
+    setCourseAccess({ userId, ids: next })
+    localStorage.setItem(userStorageKey(PURCHASES_STORAGE_BASE, userId), JSON.stringify(next))
     setPurchaseModal(null)
     if (id === 'watercolor') navigate('course')
   }
@@ -297,19 +574,52 @@ function App() {
   return (
     <div className="app-shell">
       <Announcement />
-      <Header page={page} navigate={navigate} userName={userName} userRole={userRole} onAuth={openAuth} onLogout={logout} />
+      <Header page={page} navigate={navigate} userName={userName} userRole={userRole} onAuth={openAuth} onLogout={logout} onProfile={() => { setRecoveryMode(false); setAccountOpen(true) }} />
       <main>
-        {page === 'home' && <Home navigate={navigate} onAuth={openAuth} hasAccess={canAccessWatercolor} onCourseAction={() => openOrPurchase('watercolor')} />}
+        {page === 'home' && <Home navigate={navigate} onAuth={openAuth} isAuthenticated={Boolean(userName)} onProfile={() => { setRecoveryMode(false); setAccountOpen(true) }} hasAccess={canAccessWatercolor} onCourseAction={() => openOrPurchase('watercolor')} />}
         {page === 'literary-experiences' && <LiteraryExperiencesPage />}
-        {page === 'creative-experiences' && <NewSectionPage kind="creative" />}
+        {page === 'creative-experiences' && <CreativeExperiencesPage />}
+        {page === 'sound-experiences' && <SoundExperiencesPage navigate={navigate} />}
         {page === 'contact' && <CollaborationPage />}
-        {page === 'courses' && <Courses navigate={navigate} userName={userName} purchases={purchases} onCourseAction={openOrPurchase} />}
-        {page === 'course' && (canAccessWatercolor ? <Course completed={completed} toggleLesson={toggleLesson} navigate={navigate} userName={userName} onAuth={openAuth} /> : <CourseAccessGate userName={userName} owned={purchases.includes('watercolor')} onAuth={openAuth} onPurchase={() => requestPurchase('watercolor')} navigate={navigate} />)}
-        {activeLessonId && (canAccessWatercolor ? <LessonPage key={activeLessonId} lessonId={activeLessonId} completed={completed} toggleLesson={toggleLesson} navigate={navigate} userName={userName} /> : <CourseAccessGate userName={userName} owned={purchases.includes('watercolor')} onAuth={openAuth} onPurchase={() => requestPurchase('watercolor')} navigate={navigate} />)}
+        {page === 'courses' && <Courses navigate={navigate} userName={userName} purchases={purchases} onCourseAction={openOrPurchase} catalog={courseCatalog} />}
+        {page === 'course' && (canAccessWatercolor ? <Course lessons={courseLessons} completed={completed} toggleLesson={toggleLesson} navigate={navigate} userName={userName} onAuth={openAuth} /> : <CourseAccessGate course={courseCatalog.watercolor} userName={userName} owned={purchases.includes('watercolor')} onAuth={openAuth} onPurchase={() => requestPurchase('watercolor')} navigate={navigate} />)}
+        {activeLessonId && (canAccessWatercolor ? <LessonPage key={`${userId}-${activeLessonId}`} lessons={courseLessons} lessonId={activeLessonId} userId={userId} completed={completed} toggleLesson={toggleLesson} navigate={navigate} userName={userName} /> : <CourseAccessGate course={courseCatalog.watercolor} userName={userName} owned={purchases.includes('watercolor')} onAuth={openAuth} onPurchase={() => requestPurchase('watercolor')} navigate={navigate} />)}
+        {page === 'admin' && (userRole === 'admin' ? <AdminDashboard key={userId} catalog={courseCatalog} lessons={courseLessons} onCatalogChange={setCourseCatalog} onLessonsChange={setCourseLessons} /> : <PanelAccessGate title="Panel de administración" userName={userName} onAuth={openAuth} navigate={navigate} />)}
+        {page === 'teaching' && (userRole === 'teacher' ? <TeacherDashboard key={userId} /> : <PanelAccessGate title="Panel docente" userName={userName} onAuth={openAuth} navigate={navigate} />)}
+        {page === 'my-courses' && (userId ? <MyCourses catalog={courseCatalog} purchases={purchases} navigate={navigate} /> : <PanelAccessGate title="Mis cursos" userName={userName} onAuth={openAuth} navigate={navigate} />)}
       </main>
       <Footer navigate={navigate} />
-      {authMode && <AuthModal mode={authMode} setMode={setAuthMode} close={closeAuth} saveUser={saveUser} />}
-      {purchaseModal && <PurchaseModal courseId={purchaseModal} close={() => setPurchaseModal(null)} confirm={() => confirmPurchase(purchaseModal)} />}
+      {authMode && <AuthModal mode={authMode} setMode={setAuthMode} close={closeAuth} saveUser={saveUser} initialError={authCallbackError} />}
+      {accountOpen && currentUser && (
+        <AccountModal
+          user={currentUser}
+          recoveryMode={recoveryMode}
+          close={() => {
+            setRecoveryMode(false)
+            setAccountOpen(false)
+          }}
+          onUserUpdated={(user) => {
+            setCurrentUser(user)
+            setUserId(user.id)
+            setUserName(displayNameForUser(user))
+          }}
+          onPasswordUpdated={() => setRecoveryMode(false)}
+          onDeleted={async () => {
+            await clearUserLocalData(currentUser.id)
+            writePendingPurchase(null)
+            setRecoveryMode(false)
+            setAccountOpen(false)
+            setPurchaseModal(null)
+            setCurrentUser(null)
+            setUserId('')
+            setUserName('')
+            setRoleSession(null)
+            setCourseAccess(null)
+            setCompleted([])
+          }}
+        />
+      )}
+      {purchaseModal && <PurchaseModal course={courseCatalog[purchaseModal]} close={() => setPurchaseModal(null)} confirm={() => confirmPurchase(purchaseModal)} />}
     </div>
   )
 }
@@ -318,19 +628,28 @@ function Announcement() {
   return <div className="announcement"><Sparkles size={14} /> TU CREATIVIDAD TAMBIÉN MERECE UN LUGAR DONDE CRECER <Sparkles size={14} /></div>
 }
 
-function Header({ page, navigate, userName, userRole, onAuth, onLogout }: {
+function Header({ page, navigate, userName, userRole, onAuth, onLogout, onProfile }: {
   page: Page
   navigate: (page: Page) => void
   userName: string
   userRole: AppRole
   onAuth: (mode: AuthMode) => void
   onLogout: () => void
+  onProfile: () => void
 }) {
   const go = (next: Page) => navigate(next)
+  const accountPanel = userRole === 'admin'
+    ? { page: 'admin', label: 'Panel admin', icon: ShieldCheck } as const
+    : userRole === 'teacher'
+      ? { page: 'teaching', label: 'Panel docente', icon: BookOpen } as const
+      : { page: 'my-courses', label: 'Mis cursos', icon: BookOpen } as const
+  const PanelIcon = accountPanel.icon
+  const panelButton = <button className="admin-panel-trigger" onClick={() => go(accountPanel.page)}><PanelIcon size={15} /> {accountPanel.label}</button>
   const navItems: { page: Page, href: string, label: string }[] = [
     { page: 'home', href: '#/', label: 'Inicio' },
     { page: 'literary-experiences', href: '#/experiencias-literarias', label: 'Experiencias literarias' },
     { page: 'creative-experiences', href: '#/experiencias-creativas', label: 'Experiencias creativas' },
+    { page: 'sound-experiences', href: '#/experiencias-sonoras', label: 'Experiencias sonoras' },
     { page: 'contact', href: '#/colabora-con-nosotros', label: 'Colabora con nosotros' },
   ]
   return (
@@ -350,12 +669,12 @@ function Header({ page, navigate, userName, userRole, onAuth, onLogout }: {
           </a>
         ))}
         <div className="mobile-account">
-          {userName ? <><span><User size={16} /> Hola, {userName.split(' ')[0]} {userRole === 'admin' && <b className="admin-badge">Administrador</b>}</span><button onClick={onLogout}>Cerrar sesión</button></> : <><button onClick={() => onAuth('login')}>Iniciar sesión</button><button onClick={() => onAuth('signup')}>Crear cuenta</button></>}
+          {userName ? <>{panelButton}<button className="profile-trigger" onClick={onProfile}><User size={16} /> Mi perfil {userRole === 'admin' && <b className="admin-badge">Administrador</b>}</button><button onClick={onLogout}>Cerrar sesión</button></> : <><button onClick={() => onAuth('login')}>Iniciar sesión</button><button onClick={() => onAuth('signup')}>Crear cuenta</button></>}
         </div>
       </nav>
       <div className="header-actions">
         {userName ? (
-          <div className="user-pill"><span><User size={16} /> Hola, {userName.split(' ')[0]} {userRole === 'admin' && <b className="admin-badge">Admin</b>}</span><button onClick={onLogout}>Salir</button></div>
+          <div className="user-pill">{panelButton}<button className="profile-trigger" onClick={onProfile}><User size={16} /> Hola, {userName.split(' ')[0]} {userRole === 'admin' && <b className="admin-badge">Admin</b>}</button><button className="logout-trigger" onClick={onLogout}>Salir</button></div>
         ) : (
           <><button className="text-button" onClick={() => onAuth('login')}>Iniciar sesión</button><button className="button small" onClick={() => onAuth('signup')}>Crear cuenta</button></>
         )}
@@ -364,39 +683,112 @@ function Header({ page, navigate, userName, userRole, onAuth, onLogout }: {
   )
 }
 
-function NewSectionPage({ kind }: { kind: 'literary' | 'creative' }) {
-  const content = {
-    literary: {
-      eyebrow: 'HISTORIAS PARA HABITAR',
-      title: 'Experiencias literarias',
-      description: 'Encuentros, lecturas y espacios para descubrir nuevas historias en compañía.',
-      note: 'Muy pronto compartiremos aquí nuestras próximas experiencias literarias.',
-      icon: <BookOpen size={30} />,
+function CreativeExperiencesPage() {
+  const formats = [
+    {
+      id: 'en-linea',
+      title: 'en línea',
+      description: 'Explora ideas, materiales y nuevas formas de expresión desde tu propio espacio.',
     },
-    creative: {
-      eyebrow: 'CREAR PARA CONECTAR',
-      title: 'Experiencias creativas',
-      description: 'Talleres y momentos sensibles para explorar ideas, materiales y nuevas formas de expresión.',
-      note: 'Muy pronto compartiremos aquí nuestras próximas experiencias creativas.',
-      icon: <Palette size={30} />,
+    {
+      id: 'presenciales',
+      title: 'presenciales',
+      description: 'Comparte la mesa de trabajo y experimenta con distintos materiales en compañía.',
     },
-  }[kind]
+  ]
 
   return (
-    <section className="new-section-page">
-      <div className="new-section-card">
-        <span className="new-section-icon">{content.icon}</span>
-        <p className="eyebrow">{content.eyebrow}</p>
-        <h1>{content.title}</h1>
-        {kind === 'creative' && (
-          <figure className="creative-experience-photo">
-            <img src="/branding/experiencia-creativa-pintura.jpeg" alt="Participante pintando una obra durante una experiencia creativa de Gin & Novels" />
-          </figure>
-        )}
-        <p className="new-section-description">{content.description}</p>
-        <p className="new-section-note">{content.note}</p>
+    <section className="creative-page" aria-labelledby="creative-heading">
+      <h1 id="creative-heading">Experiencias creativas</h1>
+      <div className="creative-experiences-grid">
+        {formats.map(({ id, title, description }) => (
+          <article key={id} id={`talleres-${id}`} className="creative-hero">
+            <img className="creative-hero-photo" src="/branding/experiencia-creativa-pintura.jpeg" alt="" />
+            <div className="creative-hero-copy">
+              <h2>Talleres<br /><em>{title}</em></h2>
+              <p className="creative-hero-description">{description}</p>
+            </div>
+          </article>
+        ))}
       </div>
+      <p className="creative-hero-note">Muy pronto compartiremos las próximas fechas.</p>
     </section>
+  )
+}
+
+function SoundExperiencesPage({ navigate }: { navigate: (page: Page) => void }) {
+  const waveBars = [36, 62, 46, 84, 58, 100, 72, 44, 88, 54, 76, 38, 64, 48, 82, 42, 68]
+
+  return (
+    <div className="sound-page">
+      <section className="sound-hero">
+        <div className="sound-hero-copy">
+          <p className="eyebrow">HISTORIAS PARA ESCUCHAR</p>
+          <h1>La imaginación<br /><em>también tiene voz.</em></h1>
+          <p className="sound-intro">Creamos experiencias donde la palabra, la interpretación y el sonido convierten cada historia en un lugar que puedes habitar con los ojos cerrados.</p>
+          <div className="sound-formats" aria-label="Formatos sonoros">
+            <span>Voz</span><i aria-hidden="true" /><span>Doblaje</span><i aria-hidden="true" /><span>Sonido</span>
+          </div>
+        </div>
+
+        <div className="sound-studio" aria-hidden="true">
+          <div className="sound-orbit sound-orbit-outer" />
+          <div className="sound-orbit sound-orbit-inner" />
+          <div className="sound-mic"><Mic size={54} strokeWidth={1.25} /></div>
+          <div className="sound-wave">
+            {waveBars.map((height, index) => <i key={`${height}-${index}`} style={{ '--wave-height': `${height}%`, '--wave-delay': `${index * -70}ms` } as CSSProperties} />)}
+          </div>
+          <span className="sound-studio-label sound-label-one">UNA VOZ</span>
+          <span className="sound-studio-label sound-label-two">MIL MUNDOS</span>
+        </div>
+      </section>
+
+      <section className="sound-offerings" aria-labelledby="sound-offerings-title">
+        <div className="sound-section-heading">
+          <p className="eyebrow">EXPERIENCIAS SONORAS</p>
+          <h2 id="sound-offerings-title">Escuchar es otra forma<br /><em>de entrar en la historia.</em></h2>
+          <p>Formatos para descubrir lo que una voz, una atmósfera y una pausa pueden despertar.</p>
+        </div>
+
+        <div className="sound-offering-grid">
+          <article>
+            <span className="sound-offering-icon"><Mic size={28} strokeWidth={1.35} /></span>
+            <small>INTERPRETACIÓN</small>
+            <h3>Doblaje &amp; voz</h3>
+            <p>Experiencias para explorar personajes, intención, ritmo y emoción a través de la voz.</p>
+            <ul><li>Laboratorios de doblaje</li><li>Interpretación de personajes</li><li>Lectura en voz alta</li></ul>
+          </article>
+          <article className="sound-offering-featured">
+            <span className="sound-offering-icon"><AudioLines size={28} strokeWidth={1.35} /></span>
+            <small>ATMÓSFERA</small>
+            <h3>Diseño sonoro</h3>
+            <p>Un viaje por los sonidos que construyen escenas, despiertan recuerdos y transforman una narración.</p>
+            <ul><li>Paisajes y ambientes</li><li>Foley y efectos</li><li>Narrativa a través del audio</li></ul>
+          </article>
+          <article>
+            <span className="sound-offering-icon"><Radio size={28} strokeWidth={1.35} /></span>
+            <small>NARRACIÓN</small>
+            <h3>Lecturas &amp; podcast</h3>
+            <p>Encuentros íntimos para llevar textos, conversaciones y relatos del papel al oído.</p>
+            <ul><li>Lecturas dramatizadas</li><li>Conversaciones en vivo</li><li>Relatos para escuchar</li></ul>
+          </article>
+        </div>
+      </section>
+
+      <section className="sound-journey">
+        <div className="sound-journey-copy">
+          <p className="eyebrow">DEL PAPEL AL OÍDO</p>
+          <h2>Una historia comienza<br /><em>mucho antes de sonar.</em></h2>
+          <p>Cada experiencia parte de una intención y se construye en capas: voz, ritmo, textura y escucha.</p>
+          <button className="button cream" onClick={() => navigate('contact')}>Cuéntanos tu idea</button>
+        </div>
+        <ol className="sound-journey-steps">
+          <li><b>01</b><div><span>IMAGINAR</span><strong>Encontramos el tono</strong><p>La emoción, la audiencia y el mundo de la historia.</p></div></li>
+          <li><b>02</b><div><span>INTERPRETAR</span><strong>Le damos una voz</strong><p>La intención, el personaje y los silencios que también cuentan.</p></div></li>
+          <li><b>03</b><div><span>ESCUCHAR</span><strong>Creamos la atmósfera</strong><p>Capas sonoras que hacen de cada relato una experiencia.</p></div></li>
+        </ol>
+      </section>
+    </div>
   )
 }
 
@@ -540,10 +932,10 @@ function LiteraryExperiencesPage() {
         <article className="literary-experience online-experience" id="eventos-en-linea">
           <div className="literary-photo-slot">
             <img className="literary-split-photo literary-split-photo-left" src="/branding/experiencia-literaria-lectura.jpeg" alt="Lectora sosteniendo un libro durante una experiencia literaria de Gin & Novels" />
+            <h2 className="literary-photo-title">Eventos<br /><em>en línea</em></h2>
           </div>
           <div className="literary-experience-copy">
             <p className="eyebrow">DESDE CUALQUIER LUGAR</p>
-            <h2>Eventos<br /><em>en línea</em></h2>
             <p>Experiencias cercanas para compartir lecturas y conversaciones, sin importar la distancia.</p>
             <ul>
               <li><BookOpen size={18} /><span><strong>Bookclubs</strong> Lecturas compartidas y conversaciones guiadas.</span></li>
@@ -556,10 +948,10 @@ function LiteraryExperiencesPage() {
         <article className="literary-experience in-person-experience" id="eventos-presenciales">
           <div className="literary-photo-slot">
             <img className="literary-split-photo literary-split-photo-right" src="/branding/experiencia-literaria-lectura.jpeg" alt="" />
+            <h2 className="literary-photo-title">Eventos<br /><em>presenciales</em></h2>
           </div>
           <div className="literary-experience-copy">
             <p className="eyebrow">ENCONTRARNOS ALREDEDOR DE UN LIBRO</p>
-            <h2>Eventos<br /><em>presenciales</em></h2>
             <p>Reuniones sensibles para hacer de la lectura una experiencia viva, compartida y memorable.</p>
             <ul>
               <li><BookOpen size={18} /><span><strong>Círculos de lectura</strong> Libros, sobremesa y conversación en espacios especiales.</span></li>
@@ -573,7 +965,7 @@ function LiteraryExperiencesPage() {
   )
 }
 
-function Home({ navigate, onAuth, hasAccess, onCourseAction }: { navigate: (page: Page) => void, onAuth: (mode: AuthMode) => void, hasAccess: boolean, onCourseAction: () => void }) {
+function Home({ navigate, onAuth, isAuthenticated, onProfile, hasAccess, onCourseAction }: { navigate: (page: Page) => void, onAuth: (mode: AuthMode) => void, isAuthenticated: boolean, onProfile: () => void, hasAccess: boolean, onCourseAction: () => void }) {
   return (
     <>
       <section className="hero">
@@ -640,35 +1032,50 @@ function Home({ navigate, onAuth, hasAccess, onCourseAction }: { navigate: (page
 
       <section className="join-section">
         <img src="/branding/monogram-merlot.png" alt="" />
-        <div><p className="eyebrow">TU MESA ESTÁ LISTA</p><h2>Empieza donde estás,<br /><em>con lo que tienes.</em></h2><p>Crea tu cuenta y guarda tu progreso. El resto lo construimos paso a paso.</p></div>
-        <button className="button cream" onClick={() => onAuth('signup')}>Crear mi cuenta <ArrowRight size={17} /></button>
+        <div>
+          <p className="eyebrow">TU MESA ESTÁ LISTA</p>
+          <h2>Empieza donde estás,<br /><em>con lo que tienes.</em></h2>
+          <p>{isAuthenticated ? 'Tu sesión ya está activa. Explora los cursos o administra tu perfil cuando quieras.' : 'Crea tu cuenta y guarda tu progreso. El resto lo construimos paso a paso.'}</p>
+        </div>
+        {isAuthenticated ? (
+          <button className="button cream" onClick={hasAccess ? () => navigate('course') : onProfile}>
+            {hasAccess ? 'Continuar mi curso' : 'Ir a mi perfil'} <ArrowRight size={17} />
+          </button>
+        ) : (
+          <button className="button cream" onClick={() => onAuth('signup')}>Crear mi cuenta <ArrowRight size={17} /></button>
+        )}
       </section>
     </>
   )
 }
 
-function Courses({ navigate, userName, purchases, onCourseAction }: { navigate: (page: Page) => void, userName: string, purchases: CourseId[], onCourseAction: (id: CourseId) => void }) {
+function Courses({ navigate, userName, purchases, onCourseAction, catalog }: { navigate: (page: Page) => void, userName: string, purchases: CourseId[], onCourseAction: (id: CourseId) => void, catalog: Record<CourseId, CourseRecord> }) {
   const accessLabel = (id: CourseId) => userName && purchases.includes(id) ? 'DESBLOQUEADO' : 'CURSO BLOQUEADO'
+  const priceLabel = (id: CourseId) => {
+    const course = catalog[id]
+    const activePrice = currentCoursePrice(course)
+    return <>{activePrice < course.price && <del>${course.price}</del>} ${activePrice} MXN</>
+  }
   return (
     <section className="catalog-page">
       <div className="catalog-intro"><p className="eyebrow">NUESTRA BIBLIOTECA CREATIVA</p><h1>Cursos para aprender<br /><em>con las manos y el corazón.</em></h1><p>Inicia sesión, elige tu curso y desbloquea el contenido con una compra simulada. No se realiza ningún cargo real.</p></div>
       <div className="catalog-grid">
         <article className={`course-card watercolor-course ${purchases.includes('watercolor') ? 'unlocked' : 'locked'}`}>
           <div className="card-art watercolor-card"><span>NUEVO</span><i>acuarela<br />botánica</i></div>
-          <div className="card-content"><div><div className="access-status">{purchases.includes('watercolor') ? <ShieldCheck size={14} /> : <LockKeyhole size={14} />} {accessLabel('watercolor')}</div><small>CURSO 01 · NIVEL INICIAL</small><h2>Acuarela botánica</h2><p>De las primeras mezclas a tu propio jardín pintado.</p></div><div className="course-purchase-row"><div><strong>{purchases.includes('watercolor') ? 'Ya es tuyo' : '$799 MXN'}</strong><small>10 lecciones · 3 h 04 min</small></div><button className="card-action" onClick={() => onCourseAction('watercolor')}>{userName && purchases.includes('watercolor') ? <>Entrar <ArrowRight size={16} /></> : !userName && purchases.includes('watercolor') ? <>Iniciar sesión <User size={16} /></> : <>Comprar <ShoppingBag size={16} /></>}</button></div></div>
+          <div className="card-content"><div><div className="access-status">{purchases.includes('watercolor') ? <ShieldCheck size={14} /> : <LockKeyhole size={14} />} {accessLabel('watercolor')}</div><small>CURSO 01 · {catalog.watercolor.level.toUpperCase()}</small><h2>{catalog.watercolor.title}</h2><p>{catalog.watercolor.description}</p></div><div className="course-purchase-row"><div><strong>{purchases.includes('watercolor') ? 'Ya es tuyo' : priceLabel('watercolor')}</strong><small>10 lecciones · 3 h 04 min</small></div><button className="card-action" onClick={() => onCourseAction('watercolor')}>{userName && purchases.includes('watercolor') ? <>Entrar <ArrowRight size={16} /></> : !userName && purchases.includes('watercolor') ? <>Iniciar sesión <User size={16} /></> : <>Comprar <ShoppingBag size={16} /></>}</button></div></div>
         </article>
-        <article className={`course-card ${purchases.includes('ink') ? 'unlocked' : 'locked'}`}><div className="card-art ink-card"><span>NUEVO</span><i>tinta &<br />observación</i></div><div className="card-content"><div><div className="access-status">{purchases.includes('ink') ? <ShieldCheck size={14} /> : <LockKeyhole size={14} />} {accessLabel('ink')}</div><small>CURSO 02 · NIVEL INICIAL</small><h2>Cuaderno de artista</h2><p>Una práctica cotidiana para mirar con más atención.</p></div><div className="course-purchase-row"><div><strong>{purchases.includes('ink') ? 'Ya es tuyo' : '$649 MXN'}</strong><small>{purchases.includes('ink') ? 'Contenido próximamente' : 'Compra demo · sin cargos'}</small></div><button className="card-action" disabled={Boolean(userName && purchases.includes('ink'))} onClick={() => onCourseAction('ink')}>{userName && purchases.includes('ink') ? <>Adquirido <Check size={16} /></> : !userName && purchases.includes('ink') ? <>Iniciar sesión <User size={16} /></> : <>Comprar <ShoppingBag size={16} /></>}</button></div></div></article>
-        <article className={`course-card ${purchases.includes('color') ? 'unlocked' : 'locked'}`}><div className="card-art color-card"><span>NUEVO</span><i>color<br />sin miedo</i></div><div className="card-content"><div><div className="access-status">{purchases.includes('color') ? <ShieldCheck size={14} /> : <LockKeyhole size={14} />} {accessLabel('color')}</div><small>CURSO 03 · NIVEL INICIAL</small><h2>Teoría del color sensible</h2><p>Paletas expresivas para contar lo que todavía no tiene palabras.</p></div><div className="course-purchase-row"><div><strong>{purchases.includes('color') ? 'Ya es tuyo' : '$599 MXN'}</strong><small>{purchases.includes('color') ? 'Contenido próximamente' : 'Compra demo · sin cargos'}</small></div><button className="card-action" disabled={Boolean(userName && purchases.includes('color'))} onClick={() => onCourseAction('color')}>{userName && purchases.includes('color') ? <>Adquirido <Check size={16} /></> : !userName && purchases.includes('color') ? <>Iniciar sesión <User size={16} /></> : <>Comprar <ShoppingBag size={16} /></>}</button></div></div></article>
+        <article className={`course-card ${purchases.includes('ink') ? 'unlocked' : 'locked'}`}><div className="card-art ink-card"><span>NUEVO</span><i>tinta &<br />observación</i></div><div className="card-content"><div><div className="access-status">{purchases.includes('ink') ? <ShieldCheck size={14} /> : <LockKeyhole size={14} />} {accessLabel('ink')}</div><small>CURSO 02 · {catalog.ink.level.toUpperCase()}</small><h2>{catalog.ink.subtitle}</h2><p>{catalog.ink.description}</p></div><div className="course-purchase-row"><div><strong>{purchases.includes('ink') ? 'Ya es tuyo' : priceLabel('ink')}</strong><small>{purchases.includes('ink') ? 'Contenido próximamente' : 'Compra demo · sin cargos'}</small></div><button className="card-action" disabled={Boolean(userName && purchases.includes('ink'))} onClick={() => onCourseAction('ink')}>{userName && purchases.includes('ink') ? <>Adquirido <Check size={16} /></> : !userName && purchases.includes('ink') ? <>Iniciar sesión <User size={16} /></> : <>Comprar <ShoppingBag size={16} /></>}</button></div></div></article>
+        <article className={`course-card ${purchases.includes('color') ? 'unlocked' : 'locked'}`}><div className="card-art color-card"><span>NUEVO</span><i>color<br />sin miedo</i></div><div className="card-content"><div><div className="access-status">{purchases.includes('color') ? <ShieldCheck size={14} /> : <LockKeyhole size={14} />} {accessLabel('color')}</div><small>CURSO 03 · {catalog.color.level.toUpperCase()}</small><h2>{catalog.color.subtitle}</h2><p>{catalog.color.description}</p></div><div className="course-purchase-row"><div><strong>{purchases.includes('color') ? 'Ya es tuyo' : priceLabel('color')}</strong><small>{purchases.includes('color') ? 'Contenido próximamente' : 'Compra demo · sin cargos'}</small></div><button className="card-action" disabled={Boolean(userName && purchases.includes('color'))} onClick={() => onCourseAction('color')}>{userName && purchases.includes('color') ? <>Adquirido <Check size={16} /></> : !userName && purchases.includes('color') ? <>Iniciar sesión <User size={16} /></> : <>Comprar <ShoppingBag size={16} /></>}</button></div></div></article>
       </div>
     </section>
   )
 }
 
-function CourseAccessGate({ userName, owned, onAuth, onPurchase, navigate }: { userName: string, owned: boolean, onAuth: (mode: AuthMode) => void, onPurchase: () => void, navigate: (page: Page) => void }) {
-  return <section className="access-gate"><button className="back-link" onClick={() => navigate('courses')}><ArrowLeft size={17} /> Volver a cursos</button><div className="access-gate-card"><div className="access-gate-art watercolor-card"><i>acuarela<br />botánica</i></div><div className="access-gate-copy"><span className="gate-icon"><LockKeyhole /></span><p className="eyebrow">CONTENIDO PROTEGIDO</p><h1>{owned && !userName ? <>Inicia sesión para<br /><em>volver a tu curso.</em></> : <>Desbloquea tu<br /><em>próximo jardín.</em></>}</h1><p>{owned && !userName ? 'Este curso ya está asociado a tu cuenta simulada. Inicia sesión para recuperar el acceso.' : 'Compra el curso en esta demostración para acceder a sus 10 lecciones, guardar tu progreso y usar tu portafolio.'}</p><div className="gate-price">{owned ? <><ShieldCheck /> Curso adquirido</> : <><strong>$799 MXN</strong><small>Pago simulado · no se realizará ningún cargo</small></>}</div><button className="button full" onClick={() => owned && !userName ? onAuth('login') : onPurchase()}>{owned && !userName ? 'Iniciar sesión' : 'Desbloquear curso'} <ArrowRight size={17} /></button></div></div></section>
+function CourseAccessGate({ course, userName, owned, onAuth, onPurchase, navigate }: { course: CourseRecord, userName: string, owned: boolean, onAuth: (mode: AuthMode) => void, onPurchase: () => void, navigate: (page: Page) => void }) {
+  return <section className="access-gate"><button className="back-link" onClick={() => navigate('courses')}><ArrowLeft size={17} /> Volver a cursos</button><div className="access-gate-card"><div className="access-gate-art watercolor-card"><i>acuarela<br />botánica</i></div><div className="access-gate-copy"><span className="gate-icon"><LockKeyhole /></span><p className="eyebrow">CONTENIDO PROTEGIDO</p><h1>{owned && !userName ? <>Inicia sesión para<br /><em>volver a tu curso.</em></> : <>Desbloquea tu<br /><em>próximo jardín.</em></>}</h1><p>{owned && !userName ? 'Este curso ya está asociado a tu cuenta. Inicia sesión para recuperar el acceso.' : 'Desbloquea el curso para acceder a sus lecciones, guardar tu progreso y usar tu portafolio.'}</p><div className="gate-price">{owned ? <><ShieldCheck /> Curso adquirido</> : <><strong>${currentCoursePrice(course)} MXN</strong><small>Pago simulado · no se realizará ningún cargo</small></>}</div><button className="button full" onClick={() => owned && !userName ? onAuth('login') : onPurchase()}>{owned && !userName ? 'Iniciar sesión' : 'Desbloquear curso'} <ArrowRight size={17} /></button></div></div></section>
 }
 
-function Course({ completed, toggleLesson, navigate, userName, onAuth }: { completed: number[], toggleLesson: (id: number) => void, navigate: (page: Page) => void, userName: string, onAuth: (mode: AuthMode) => void }) {
+function Course({ lessons, completed, toggleLesson, navigate, userName, onAuth }: { lessons: Lesson[], completed: number[], toggleLesson: (id: number) => void, navigate: (page: Page) => void, userName: string, onAuth: (mode: AuthMode) => void }) {
   const progress = Math.round((completed.length / lessons.length) * 100)
   const courseRef = useRef<HTMLElement>(null)
 
@@ -753,12 +1160,13 @@ function openPortfolioDb(): Promise<IDBDatabase> {
   })
 }
 
-async function getPortfolioItems(lessonId: number): Promise<PortfolioItem[]> {
+async function getPortfolioItems(lessonId: number, userId: string): Promise<PortfolioItem[]> {
+  if (!userId) return []
   const db = await openPortfolioDb()
   return new Promise((resolve, reject) => {
     const request = db.transaction(PORTFOLIO_STORE, 'readonly').objectStore(PORTFOLIO_STORE).getAll()
     request.onsuccess = () => resolve((request.result as PortfolioItem[])
-      .filter((item) => (item.lessonId ?? 6) === lessonId)
+      .filter((item) => item.userId === userId && (item.lessonId ?? 6) === lessonId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
     request.onerror = () => reject(request.error)
   })
@@ -782,21 +1190,57 @@ async function deletePortfolioItem(id: string) {
   })
 }
 
-function LessonPage({ lessonId, completed, toggleLesson, navigate, userName }: { lessonId: number, completed: number[], toggleLesson: (id: number) => void, navigate: (page: Page) => void, userName: string }) {
+async function deleteUserPortfolioItems(userId: string) {
+  if (!userId) return
+  try {
+    const db = await openPortfolioDb()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PORTFOLIO_STORE, 'readwrite')
+      const store = tx.objectStore(PORTFOLIO_STORE)
+      const request = store.getAll()
+      request.onsuccess = () => {
+        for (const item of request.result as PortfolioItem[]) {
+          if (item.userId === userId) store.delete(item.id)
+        }
+      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      request.onerror = () => reject(request.error)
+    })
+  } catch {
+    // Ignore local IndexedDB cleanup failures on account deletion.
+  }
+}
+
+async function clearUserLocalData(userId: string) {
+  if (!userId) return
+  localStorage.removeItem(userStorageKey(PURCHASES_STORAGE_BASE, userId))
+  localStorage.removeItem(userStorageKey(PROGRESS_STORAGE_BASE, userId))
+  for (let index = localStorage.length - 1; index >= 0; index--) {
+    const key = localStorage.key(index)
+    if (key && key.startsWith(COMMENTS_STORAGE_PREFIX) && key.endsWith(`:${userId}`)) {
+      localStorage.removeItem(key)
+    }
+  }
+  await deleteUserPortfolioItems(userId)
+}
+
+function LessonPage({ lessons, lessonId, userId, completed, toggleLesson, navigate, userName }: { lessons: Lesson[], lessonId: number, userId: string, completed: number[], toggleLesson: (id: number) => void, navigate: (page: Page) => void, userName: string }) {
   const lesson = lessons.find((item) => item.id === lessonId) || lessons[0]
-  const commentsKey = `gn-lesson${lessonId}-comments`
-  const [comments, setComments] = useState<Comment[]>(() => {
-    try { return JSON.parse(localStorage.getItem(commentsKey) || '[]') }
-    catch { return [] }
-  })
+  const commentsKey = userStorageKey(`${COMMENTS_STORAGE_PREFIX}${lessonId}-comments`, userId)
+  const [comments, setComments] = useState<Comment[]>(() => readUserJson<Comment[]>(`${COMMENTS_STORAGE_PREFIX}${lessonId}-comments`, userId, []))
   const [message, setMessage] = useState('')
   const [portfolio, setPortfolio] = useState<PortfolioItem[]>([])
   const [portfolioUrls, setPortfolioUrls] = useState<Record<string, string>>({})
   const [uploadError, setUploadError] = useState('')
 
   useEffect(() => {
-    getPortfolioItems(lessonId).then(setPortfolio).catch(() => setUploadError('No pudimos abrir el portafolio local en este navegador.'))
-  }, [lessonId])
+    setComments(readUserJson<Comment[]>(`${COMMENTS_STORAGE_PREFIX}${lessonId}-comments`, userId, []))
+  }, [lessonId, userId])
+
+  useEffect(() => {
+    getPortfolioItems(lessonId, userId).then(setPortfolio).catch(() => setUploadError('No pudimos abrir el portafolio local en este navegador.'))
+  }, [lessonId, userId])
 
   useEffect(() => {
     const nextUrls = Object.fromEntries(portfolio.map((item) => [item.id, URL.createObjectURL(item.blob)]))
@@ -806,7 +1250,7 @@ function LessonPage({ lessonId, completed, toggleLesson, navigate, userName }: {
 
   const addComment = (event: FormEvent) => {
     event.preventDefault()
-    if (!message.trim()) return
+    if (!message.trim() || !userId) return
     const next = [{ id: crypto.randomUUID(), author: userName || 'Invitada creativa', message: message.trim(), createdAt: new Date().toISOString() }, ...comments]
     setComments(next)
     localStorage.setItem(commentsKey, JSON.stringify(next))
@@ -814,20 +1258,22 @@ function LessonPage({ lessonId, completed, toggleLesson, navigate, userName }: {
   }
 
   const removeComment = (id: string) => {
+    if (!userId) return
     const next = comments.filter((comment) => comment.id !== id)
     setComments(next)
     localStorage.setItem(commentsKey, JSON.stringify(next))
   }
 
   const uploadEvidence = async (event: ChangeEvent<HTMLInputElement>) => {
+    if (!userId) return
     const files = Array.from(event.target.files || [])
     setUploadError('')
     const validFiles = files.filter((file) => file.type.startsWith('image/') && file.size <= 8 * 1024 * 1024)
     if (validFiles.length !== files.length) setUploadError('Cada evidencia debe ser una imagen de máximo 8 MB.')
     for (const file of validFiles) {
-      await savePortfolioItem({ id: crypto.randomUUID(), lessonId, name: file.name, createdAt: new Date().toISOString(), blob: file })
+      await savePortfolioItem({ id: crypto.randomUUID(), userId, lessonId, name: file.name, createdAt: new Date().toISOString(), blob: file })
     }
-    setPortfolio(await getPortfolioItems(lessonId))
+    setPortfolio(await getPortfolioItems(lessonId, userId))
     event.target.value = ''
   }
 
@@ -889,20 +1335,29 @@ function LessonPage({ lessonId, completed, toggleLesson, navigate, userName }: {
   )
 }
 
-function AuthModal({ mode, setMode, close, saveUser }: { mode: AuthMode, setMode: (mode: AuthMode) => void, close: () => void, saveUser: (user: SupabaseUser) => void }) {
+function AuthModal({ mode, setMode, close, saveUser, initialError = '' }: { mode: AuthMode, setMode: (mode: AuthMode) => void, close: () => void, saveUser: (user: SupabaseUser) => void, initialError?: string }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [authError, setAuthError] = useState('')
+  const [authError, setAuthError] = useState(initialError)
   const [authNotice, setAuthNotice] = useState('')
+  const [confirmationEmail, setConfirmationEmail] = useState('')
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setAuthError('')
     setAuthNotice('')
+    setConfirmationEmail('')
     if (!supabase) {
       setAuthError('La conexión con Supabase todavía no está configurada.')
+      return
+    }
+
+    const cleanEmail = email.trim()
+    const cleanName = name.trim()
+    if (mode === 'signup' && !cleanName) {
+      setAuthError('Escribe tu nombre para crear tu cuenta.')
       return
     }
 
@@ -910,31 +1365,60 @@ function AuthModal({ mode, setMode, close, saveUser }: { mode: AuthMode, setMode
     try {
       if (mode === 'signup') {
         const { data, error } = await supabase.auth.signUp({
-          email: email.trim(),
+          email: cleanEmail,
           password,
           options: {
-            data: { full_name: name.trim() },
+            data: { full_name: cleanName },
             emailRedirectTo: authRedirectUrl(),
           },
         })
         if (error) throw error
-        if (data.session && data.user) saveUser(data.user)
-        else setAuthNotice('Te enviamos un correo para confirmar tu cuenta. Ábrelo para completar el registro.')
+        if (data.session && data.user) {
+          saveUser(data.user)
+          return
+        }
+        if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+          setAuthError('Ya existe una cuenta con este correo. Inicia sesión para entrar.')
+          return
+        }
+        setConfirmationEmail(cleanEmail)
+        setAuthNotice('Tu cuenta se creó, pero falta confirmar tu correo. Revisa tu bandeja (o spam) y abre el enlace para entrar.')
       } else {
-        const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
-        if (error) throw error
+        const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password })
+        if (error) {
+          if (error.message.toLowerCase().includes('email not confirmed')) {
+            setConfirmationEmail(cleanEmail)
+          }
+          throw error
+        }
         if (data.user) saveUser(data.user)
       }
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : 'No pudimos completar la solicitud. Inténtalo de nuevo.')
+      setAuthError(friendlyAuthError(error))
     } finally {
       setSubmitting(false)
     }
   }
 
-  const continueWith = async (provider: 'google' | 'apple') => {
+  const resendConfirmation = async () => {
+    if (!supabase || !confirmationEmail) return
     setAuthError('')
     setAuthNotice('')
+    setSubmitting(true)
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: confirmationEmail,
+      options: { emailRedirectTo: authRedirectUrl() },
+    })
+    setSubmitting(false)
+    if (error) setAuthError(friendlyAuthError(error))
+    else setAuthNotice(`Reenviamos el enlace de confirmación a ${confirmationEmail}.`)
+  }
+
+  const continueWithGoogle = async () => {
+    setAuthError('')
+    setAuthNotice('')
+    setConfirmationEmail('')
     if (!supabase) {
       setAuthError('La conexión con Supabase todavía no está configurada.')
       return
@@ -942,19 +1426,44 @@ function AuthModal({ mode, setMode, close, saveUser }: { mode: AuthMode, setMode
 
     setSubmitting(true)
     const { error } = await supabase.auth.signInWithOAuth({
-      provider,
-      options: { redirectTo: authRedirectUrl() },
+      provider: 'google',
+      options: {
+        redirectTo: authRedirectUrl(),
+        queryParams: { prompt: 'select_account' },
+      },
     })
     if (error) {
-      setAuthError(error.message)
+      setAuthError(friendlyAuthError(error))
       setSubmitting(false)
     }
   }
 
-  useEffect(() => {
+  const requestPasswordReset = async () => {
     setAuthError('')
     setAuthNotice('')
-  }, [mode])
+    setConfirmationEmail('')
+    if (!supabase) {
+      setAuthError('La conexión con Supabase todavía no está configurada.')
+      return
+    }
+    if (!email.trim()) {
+      setAuthError('Escribe tu correo para enviarte el enlace de recuperación.')
+      return
+    }
+    setSubmitting(true)
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: authRedirectUrl(),
+    })
+    setSubmitting(false)
+    if (error) setAuthError(friendlyAuthError(error))
+    else setAuthNotice('Te enviamos un enlace seguro para cambiar tu contraseña.')
+  }
+
+  useEffect(() => {
+    setAuthError(initialError)
+    setAuthNotice('')
+    setConfirmationEmail('')
+  }, [mode, initialError])
 
   useEffect(() => {
     const dismissOnEscape = (event: KeyboardEvent) => event.key === 'Escape' && close()
@@ -971,22 +1480,24 @@ function AuthModal({ mode, setMode, close, saveUser }: { mode: AuthMode, setMode
         <h2>{mode === 'signup' ? <>Tu próxima historia<br /><em>empieza aquí.</em></> : <>Continúa donde<br /><em>lo dejaste.</em></>}</h2>
         <p>{mode === 'signup' ? 'Guarda tus experiencias, cursos y descubrimientos en un solo lugar.' : 'Ingresa a tu espacio creativo.'}</p>
         <div className="social-auth" aria-label={mode === 'signup' ? 'Opciones para crear cuenta' : 'Opciones para iniciar sesión'}>
-          <button type="button" onClick={() => void continueWith('google')} disabled={submitting}>
+          <button type="button" onClick={() => void continueWithGoogle()} disabled={submitting}>
             <span className="google-mark" aria-hidden="true">G</span>
             {mode === 'signup' ? 'Crear cuenta con Google' : 'Continuar con Google'}
-          </button>
-          <button type="button" onClick={() => void continueWith('apple')} disabled={submitting}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.05 12.54c-.02-2.24 1.83-3.33 1.92-3.38a4.13 4.13 0 0 0-3.25-1.76c-1.37-.14-2.7.82-3.4.82-.72 0-1.8-.8-2.97-.78a4.3 4.3 0 0 0-3.62 2.2c-1.58 2.74-.4 6.76 1.11 8.98.76 1.08 1.64 2.29 2.8 2.24 1.14-.05 1.56-.72 2.94-.72 1.36 0 1.76.72 2.95.7 1.22-.02 1.99-1.08 2.72-2.17.88-1.24 1.23-2.47 1.24-2.53a3.9 3.9 0 0 1-2.44-3.6ZM14.83 5.95a4 4 0 0 0 .92-2.87 4.08 4.08 0 0 0-2.65 1.36 3.8 3.8 0 0 0-.95 2.76 3.37 3.37 0 0 0 2.68-1.25Z" /></svg>
-            {mode === 'signup' ? 'Crear cuenta con Apple' : 'Continuar con Apple'}
           </button>
         </div>
         <div className="auth-divider"><span>o usa tu correo</span></div>
         <form onSubmit={submit}>
           {mode === 'signup' && <label>Nombre<input value={name} onChange={(event) => setName(event.target.value)} placeholder="¿Cómo te llamamos?" required /></label>}
           <label>Correo electrónico<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="hola@ejemplo.com" required /></label>
-          <label>Contraseña<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Mínimo 6 caracteres" minLength={6} required /></label>
+          <label>Contraseña<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Mínimo 8 caracteres" minLength={8} required /></label>
+          {mode === 'login' && <button className="forgot-password" type="button" onClick={() => void requestPasswordReset()} disabled={submitting}>¿Olvidaste tu contraseña?</button>}
           {authError && <p className="form-error" role="alert">{authError}</p>}
           {authNotice && <p className="form-success" role="status">{authNotice}</p>}
+          {confirmationEmail && (
+            <button className="auth-resend" type="button" onClick={() => void resendConfirmation()} disabled={submitting}>
+              Reenviar correo de confirmación
+            </button>
+          )}
           <button className="button full" type="submit" disabled={submitting}>{submitting ? 'Conectando…' : mode === 'signup' ? 'Crear mi cuenta' : 'Entrar a mi cuenta'} {!submitting && <ArrowRight size={17} />}</button>
         </form>
         <small className="demo-note">{supabaseConfigured ? 'Cuenta y sesión protegidas con Supabase Auth.' : 'Autenticación no configurada en este entorno.'}</small>
@@ -996,13 +1507,431 @@ function AuthModal({ mode, setMode, close, saveUser }: { mode: AuthMode, setMode
   )
 }
 
-function PurchaseModal({ courseId, close, confirm }: { courseId: CourseId, close: () => void, confirm: () => void }) {
-  const course = courseInfo[courseId]
-  return <div className="modal-backdrop" onMouseDown={(event) => event.currentTarget === event.target && close()}><div className="purchase-modal" role="dialog" aria-modal="true" aria-label={`Comprar ${course.title}`}><button className="modal-close" onClick={close} aria-label="Cerrar"><X /></button><div className="purchase-icon"><ShoppingBag /></div><p className="eyebrow">COMPRA SIMULADA</p><h2>{course.title}</h2><p className="purchase-subtitle">{course.subtitle}</p><div className="purchase-price"><strong>${course.price}</strong><span>MXN</span></div><ul><li><Check size={16} /> Acceso asociado a esta cuenta local</li><li><Check size={16} /> Progreso guardado en este navegador</li><li><Check size={16} /> Sin tarjeta y sin cargos reales</li></ul><div className="demo-purchase-note"><ShieldCheck size={19} /><p>Esta es una demostración. Confirmar no procesa ningún pago ni envía información financiera.</p></div><button className="button full" onClick={confirm}>Confirmar compra demo <ArrowRight size={17} /></button><button className="cancel-purchase" onClick={close}>Ahora no</button></div></div>
+function AccountModal({ user, recoveryMode = false, close, onUserUpdated, onPasswordUpdated, onDeleted }: {
+  user: SupabaseUser
+  recoveryMode?: boolean
+  close: () => void
+  onUserUpdated: (user: SupabaseUser) => void
+  onPasswordUpdated: () => void
+  onDeleted: () => Promise<void> | void
+}) {
+  const [fullName, setFullName] = useState(displayNameForUser(user))
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [deleteConfirmation, setDeleteConfirmation] = useState('')
+  const [showDelete, setShowDelete] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState(
+    recoveryMode ? 'Restablece tu contraseña escribiendo una nueva clave en la sección de seguridad.' : ''
+  )
+  const providers = Array.isArray(user.app_metadata?.providers)
+    ? user.app_metadata.providers as string[]
+    : [String(user.app_metadata?.provider || 'email')]
+
+  const clearMessages = () => {
+    setError('')
+    setNotice('')
+  }
+
+  const updateProfile = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    clearMessages()
+    const cleanName = fullName.trim()
+    if (!cleanName) {
+      setError('Escribe tu nombre para guardarlo.')
+      return
+    }
+    if (!supabase) return
+    setBusy(true)
+    try {
+      const { data, error: authError } = await supabase.auth.updateUser({
+        data: { ...user.user_metadata, full_name: cleanName },
+      })
+      if (authError) throw authError
+      const { error: profileError } = await supabase
+        .from('profiles')
+        .update({ full_name: cleanName, updated_at: new Date().toISOString() })
+        .eq('id', user.id)
+      if (profileError) throw profileError
+      if (data.user) onUserUpdated(data.user)
+      setNotice('Tu nombre se actualizó correctamente.')
+    } catch (caught) {
+      setError(friendlyAuthError(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const updatePassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    clearMessages()
+    if (!supabase) return
+    if (newPassword.length < 8) {
+      setError('La nueva contraseña debe tener al menos 8 caracteres.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setError('Las contraseñas no coinciden.')
+      return
+    }
+    setBusy(true)
+    const { data, error: passwordError } = await supabase.auth.updateUser({ password: newPassword })
+    setBusy(false)
+    if (passwordError) {
+      setError(friendlyAuthError(passwordError))
+      return
+    }
+    if (data.user) onUserUpdated(data.user)
+    onPasswordUpdated()
+    setNewPassword('')
+    setConfirmPassword('')
+    setNotice('Tu contraseña se actualizó correctamente.')
+  }
+
+  const deleteAccount = async () => {
+    clearMessages()
+    if (!supabase || deleteConfirmation !== 'ELIMINAR') return
+    setBusy(true)
+    const { error: deleteError } = await supabase.rpc('delete_user_account')
+    if (deleteError) {
+      setError(friendlyAuthError(deleteError))
+      setBusy(false)
+      return
+    }
+    await supabase.auth.signOut({ scope: 'local' })
+    await onDeleted()
+  }
+
+  useEffect(() => {
+    const dismissOnEscape = (event: KeyboardEvent) => event.key === 'Escape' && !busy && close()
+    window.addEventListener('keydown', dismissOnEscape)
+    return () => window.removeEventListener('keydown', dismissOnEscape)
+  }, [busy, close])
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => event.currentTarget === event.target && !busy && close()}>
+      <div className="account-modal" role="dialog" aria-modal="true" aria-label="Mi perfil">
+        <button className="modal-close" onClick={close} aria-label="Cerrar" disabled={busy}><X /></button>
+        <header className="account-heading">
+          <span className="account-avatar"><User size={28} /></span>
+          <div><p className="eyebrow">MI ESPACIO</p><h2>Tu perfil</h2><p>{user.email}</p></div>
+        </header>
+
+        <div className="account-provider"><ShieldCheck size={18} /><span><small>Acceso protegido con Supabase</small><strong>{providers.includes('google') ? 'Google conectado' : 'Correo y contraseña'}</strong></span></div>
+
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {notice && <p className="form-success" role="status">{notice}</p>}
+
+        <section className="account-section">
+          <div><p className="eyebrow">DATOS PERSONALES</p><h3>¿Cómo te llamamos?</h3></div>
+          <form onSubmit={updateProfile}>
+            <label>Nombre<input value={fullName} onChange={(event) => setFullName(event.target.value)} autoComplete="name" required /></label>
+            <button className="button small" type="submit" disabled={busy}>Guardar nombre</button>
+          </form>
+        </section>
+
+        <section className="account-section">
+          <div><p className="eyebrow">SEGURIDAD</p><h3>Cambiar contraseña</h3><p>{providers.includes('google') ? 'Puedes crear una contraseña adicional para entrar también con tu correo.' : 'Usa al menos 8 caracteres.'}</p></div>
+          <form onSubmit={updatePassword}>
+            <label>Nueva contraseña<input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={8} autoComplete="new-password" required /></label>
+            <label>Confirmar contraseña<input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={8} autoComplete="new-password" required /></label>
+            <button className="button small" type="submit" disabled={busy}>Actualizar contraseña</button>
+          </form>
+        </section>
+
+        <section className="danger-zone">
+          {!showDelete ? (
+            <><div><p className="eyebrow">ZONA DE RIESGO</p><h3>Eliminar mi cuenta</h3><p>Esta acción elimina definitivamente tu usuario, perfil y rol de Gin &amp; Novels.</p></div><button type="button" onClick={() => { clearMessages(); setShowDelete(true) }}><Trash2 size={16} /> Eliminar cuenta</button></>
+          ) : (
+            <div className="delete-confirmation">
+              <h3>Esta acción no se puede deshacer</h3>
+              <p>Escribe <strong>ELIMINAR</strong> para confirmar.</p>
+              <input value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} aria-label="Escribe ELIMINAR para confirmar" />
+              <div><button type="button" className="cancel-delete" onClick={() => { setShowDelete(false); setDeleteConfirmation('') }} disabled={busy}>Cancelar</button><button type="button" className="confirm-delete" onClick={() => void deleteAccount()} disabled={busy || deleteConfirmation !== 'ELIMINAR'}><Trash2 size={16} /> {busy ? 'Eliminando…' : 'Eliminar definitivamente'}</button></div>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  )
+}
+
+function PanelAccessGate({ title, userName, onAuth, navigate }: { title: string, userName: string, onAuth: (mode: AuthMode) => void, navigate: (page: Page) => void }) {
+  return <section className="admin-access-gate"><ShieldCheck size={42} /><h1>{title}</h1><p>{userName ? 'Tu cuenta no tiene acceso a esta sección.' : 'Inicia sesión para continuar.'}</p><button className="button" onClick={() => userName ? navigate('home') : onAuth('login')}>{userName ? 'Volver al inicio' : 'Iniciar sesión'}</button></section>
+}
+
+function MyCourses({ catalog, purchases, navigate }: { catalog: Record<CourseId, CourseRecord>, purchases: CourseId[], navigate: (page: Page) => void }) {
+  return (
+    <section className="admin-page">
+      <header className="admin-hero"><div><h1>Mis cursos</h1></div><button className="button ghost" onClick={() => navigate('courses')}>Ver catálogo</button></header>
+      <div className="admin-access-panel">
+        <div className="admin-students">
+          {purchases.length === 0 && <p>Aún no tienes cursos disponibles en tu cuenta.</p>}
+          {purchases.map((id) => (
+            <article key={id}>
+              <div><strong>{catalog[id].title}</strong><span>{catalog[id].subtitle}</span></div>
+              <div>{id === 'watercolor'
+                ? <button onClick={() => navigate('course')}>Entrar al curso <ArrowRight size={15} /></button>
+                : <span>Contenido próximamente</span>}
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function AdminDashboard({ catalog, lessons, onCatalogChange, onLessonsChange }: {
+  catalog: Record<CourseId, CourseRecord>
+  lessons: Lesson[]
+  onCatalogChange: (catalog: Record<CourseId, CourseRecord>) => void
+  onLessonsChange: (lessons: Lesson[]) => void
+}) {
+  const [tab, setTab] = useState<'courses' | 'lessons' | 'access' | 'commissions' | 'finances' | 'teachers'>('courses')
+  const [selectedCourse, setSelectedCourse] = useState<CourseId>('watercolor')
+  const [courseDraft, setCourseDraft] = useState<CourseRecord>(catalog.watercolor)
+  const [selectedLesson, setSelectedLesson] = useState(lessons[0]?.id || 1)
+  const [lessonDraft, setLessonDraft] = useState<Lesson>(lessons[0])
+  const [students, setStudents] = useState<AdminStudent[]>([])
+  const [accessEmail, setAccessEmail] = useState('')
+  const [accessCourse, setAccessCourse] = useState<CourseId>('watercolor')
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState('')
+  const currentMonth = new Date().toISOString().slice(0, 7)
+  const [commission, setCommission] = useState<CommissionCalculation>({ collaborator: '', period: currentMonth, sales: 0, refunds: 0, rate: 10, bonus: 0 })
+  const [financeReport, setFinanceReport] = useState<FinanceReport>({ period: currentMonth, grossIncome: 0, refunds: 0, operatingExpenses: 0, commissions: 0, taxes: 0 })
+
+  useEffect(() => setCourseDraft(catalog[selectedCourse]), [catalog, selectedCourse])
+  useEffect(() => {
+    const next = lessons.find((lesson) => lesson.id === selectedLesson) || lessons[0]
+    if (next) setLessonDraft(next)
+  }, [lessons, selectedLesson])
+
+  const loadStudents = async () => {
+    if (!supabase) return
+    const { data, error } = await supabase.rpc('admin_list_access_accounts')
+    if (error) {
+      setStatus('No pudimos cargar las alumnas. Verifica que la migración del panel esté aplicada.')
+      return
+    }
+    setStudents((data || []) as AdminStudent[])
+  }
+
+  useEffect(() => { if (tab === 'access') void loadStudents() }, [tab])
+
+  const saveCourse = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!supabase) return
+    setBusy(true); setStatus('')
+    const { error } = await supabase.from('courses').upsert({
+      id: courseDraft.id, title: courseDraft.title.trim(), subtitle: courseDraft.subtitle.trim(), description: courseDraft.description.trim(),
+      price: courseDraft.price, sale_price: courseDraft.salePrice, sale_starts_at: courseDraft.saleStartsAt || null, sale_ends_at: courseDraft.saleEndsAt || null,
+      status: courseDraft.status, level: courseDraft.level.trim(), sort_order: courseDraft.sortOrder,
+    })
+    setBusy(false)
+    if (error) { setStatus(`No se guardó el curso: ${friendlyAuthError(error)}`); return }
+    onCatalogChange({ ...catalog, [courseDraft.id]: courseDraft })
+    setStatus('Curso y oferta guardados correctamente.')
+  }
+
+  const saveLesson = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!supabase || !lessonDraft) return
+    setBusy(true); setStatus('')
+    const { error } = await supabase.from('course_lessons').upsert({
+      course_id: 'watercolor', position: lessonDraft.id, title: lessonDraft.title.trim(), duration: lessonDraft.duration.trim(), description: lessonDraft.description.trim(), video_id: lessonDraft.videoId || null,
+      headline_primary: lessonDraft.headline[0], headline_secondary: lessonDraft.headline[1], intro: lessonDraft.intro,
+      reflection_primary: lessonDraft.reflection[0], reflection_secondary: lessonDraft.reflection[1], point_one: lessonDraft.points[0], point_two: lessonDraft.points[1], point_three: lessonDraft.points[2], status: 'published',
+    }, { onConflict: 'course_id,position' })
+    setBusy(false)
+    if (error) { setStatus(`No se guardó la lección: ${friendlyAuthError(error)}`); return }
+    onLessonsChange(lessons.map((lesson) => lesson.id === lessonDraft.id ? lessonDraft : lesson))
+    setStatus('Lección actualizada y publicada.')
+  }
+
+  const changeAccess = async (email: string, courseId: CourseId, grant: boolean) => {
+    if (!supabase || !email.trim()) return
+    setBusy(true); setStatus('')
+    const { data, error } = await supabase.rpc('admin_set_course_access', { target_email: email.trim().toLowerCase(), target_course_id: courseId, grant_access: grant })
+    setBusy(false)
+    if (error) { setStatus(`No se pudo cambiar el acceso: ${friendlyAuthError(error)}`); return }
+    setAccessEmail('')
+    setStatus(data === 'invited' ? 'Acceso reservado. Se activará cuando la persona se registre con ese correo.' : grant ? 'Acceso concedido correctamente.' : 'Acceso retirado correctamente.')
+    await loadStudents()
+  }
+
+  const updateCourse = <K extends keyof CourseRecord>(key: K, value: CourseRecord[K]) => setCourseDraft((draft) => ({ ...draft, [key]: value }))
+  const courseIds = (Object.keys(catalog) as CourseId[]).sort((a, b) => catalog[a].sortOrder - catalog[b].sortOrder)
+  const commissionBase = Math.max(0, commission.sales - commission.refunds)
+  const commissionAmount = commissionBase * Math.max(0, commission.rate) / 100
+  const commissionTotal = commissionAmount + commission.bonus
+  const netIncome = financeReport.grossIncome - financeReport.refunds
+  const totalOutflows = financeReport.operatingExpenses + financeReport.commissions + financeReport.taxes
+  const operatingProfit = netIncome - totalOutflows
+  const profitMargin = netIncome > 0 ? operatingProfit / netIncome * 100 : 0
+
+  const exportReport = async (event: FormEvent<HTMLFormElement>, filename: string, title: string, rows: ReportRow[]) => {
+    event.preventDefault()
+    const submitter = (event.nativeEvent as SubmitEvent).submitter
+    if (submitter instanceof HTMLButtonElement && submitter.value === 'pdf') {
+      try {
+        const { createAdminPdf } = await import('./lib/adminPdf')
+        createAdminPdf(title, rows).save(`${filename}.pdf`)
+        setStatus('Descarga del PDF iniciada.')
+      } catch {
+        setStatus('No se pudo generar el PDF. Inténtalo de nuevo.')
+      }
+      return
+    }
+    downloadCsv(`${filename}.csv`, [[`${title} · Gin & Novels`], ...rows])
+    setStatus('Descarga del CSV iniciada.')
+  }
+
+  const exportCommission = (event: FormEvent<HTMLFormElement>) => {
+    const safeName = commission.collaborator.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'colaborador'
+    void exportReport(event, `comision-${safeName}-${commission.period || 'periodo'}`, 'Calculadora de comisiones', [
+      ['Colaborador', commission.collaborator || 'Sin nombre'], ['Periodo', commission.period],
+      ['Ventas brutas (MXN)', commission.sales], ['Devoluciones (MXN)', commission.refunds],
+      ['Base comisionable (MXN)', commissionBase], ['Tasa (%)', commission.rate],
+      ['Comisión calculada (MXN)', commissionAmount], ['Bono / ajuste (MXN)', commission.bonus],
+      ['Total a pagar (MXN)', commissionTotal],
+    ])
+  }
+
+  const exportFinanceReport = (event: FormEvent<HTMLFormElement>) => {
+    void exportReport(event, `reporte-financiero-${financeReport.period || 'periodo'}`, 'Reporte financiero básico', [
+      ['Periodo', financeReport.period],
+      ['Ingresos brutos (MXN)', financeReport.grossIncome], ['Reembolsos (MXN)', financeReport.refunds],
+      ['Ingresos netos (MXN)', netIncome], ['Gastos operativos (MXN)', financeReport.operatingExpenses],
+      ['Comisiones (MXN)', financeReport.commissions], ['Impuestos / reservas (MXN)', financeReport.taxes],
+      ['Egresos totales (MXN)', totalOutflows], ['Resultado operativo (MXN)', operatingProfit],
+      ['Margen operativo (%)', profitMargin.toFixed(2)],
+    ])
+  }
+
+  return <section className="admin-page">
+    <header className="admin-hero"><div><p className="eyebrow">GIN &amp; NOVELS · ADMINISTRACIÓN</p><h1>Todo en un solo <em>lugar.</em></h1><p>Edita el catálogo, administra accesos y prepara los cálculos financieros del negocio.</p></div><span><ShieldCheck size={28} /> Acceso protegido por Supabase</span></header>
+    <nav className="admin-tabs" aria-label="Secciones administrativas">
+      <button className={tab === 'courses' ? 'active' : ''} onClick={() => { setTab('courses'); setStatus('') }}><Tags size={17} /> Cursos y ofertas</button>
+      <button className={tab === 'lessons' ? 'active' : ''} onClick={() => { setTab('lessons'); setStatus('') }}><BookOpen size={17} /> Lecciones</button>
+      <button className={tab === 'access' ? 'active' : ''} onClick={() => { setTab('access'); setStatus('') }}><Users size={17} /> Alumnas y accesos</button>
+      <button className={tab === 'teachers' ? 'active' : ''} onClick={() => { setTab('teachers'); setStatus('') }}><BookOpen size={17} /> Profesores</button>
+      <button className={tab === 'commissions' ? 'active' : ''} onClick={() => { setTab('commissions'); setStatus('') }}><Calculator size={17} /> Comisiones</button>
+      <button className={tab === 'finances' ? 'active' : ''} onClick={() => { setTab('finances'); setStatus('') }}><BarChart3 size={17} /> Reportes financieros</button>
+    </nav>
+    {status && <p className="admin-status" role="status">{status}</p>}
+    {tab === 'teachers' && <TeacherManagement courses={courseIds.map((id) => catalog[id])} />}
+
+    {tab === 'courses' && <div className="admin-workspace"><aside className="admin-list"><p className="eyebrow">CATÁLOGO</p>{courseIds.map((id) => <button className={selectedCourse === id ? 'active' : ''} key={id} onClick={() => { setSelectedCourse(id); setStatus('') }}><span>{String(catalog[id].sortOrder).padStart(2, '0')}</span><div><strong>{catalog[id].title}</strong><small>{catalog[id].status === 'published' ? 'Publicado' : catalog[id].status}</small></div></button>)}</aside><form className="admin-editor" onSubmit={saveCourse}><div className="admin-editor-heading"><div><p className="eyebrow">EDITAR CURSO</p><h2>{courseDraft.title}</h2></div><button className="button" disabled={busy}><Save size={16} /> {busy ? 'Guardando…' : 'Guardar cambios'}</button></div><div className="admin-form-grid"><label>Nombre del curso<input value={courseDraft.title} onChange={(event) => updateCourse('title', event.target.value)} required /></label><label>Subtítulo<input value={courseDraft.subtitle} onChange={(event) => updateCourse('subtitle', event.target.value)} required /></label><label className="form-span">Descripción<textarea rows={3} value={courseDraft.description} onChange={(event) => updateCourse('description', event.target.value)} required /></label><label>Precio regular (MXN)<input type="number" min="0" step="1" value={courseDraft.price} onChange={(event) => updateCourse('price', Number(event.target.value))} required /></label><label>Precio de oferta (opcional)<input type="number" min="0" step="1" value={courseDraft.salePrice ?? ''} onChange={(event) => updateCourse('salePrice', event.target.value === '' ? null : Number(event.target.value))} /></label><label>Inicio de oferta<input type="datetime-local" value={courseDraft.saleStartsAt?.slice(0, 16) || ''} onChange={(event) => updateCourse('saleStartsAt', event.target.value || null)} /></label><label>Fin de oferta<input type="datetime-local" value={courseDraft.saleEndsAt?.slice(0, 16) || ''} onChange={(event) => updateCourse('saleEndsAt', event.target.value || null)} /></label><label>Estado<select value={courseDraft.status} onChange={(event) => updateCourse('status', event.target.value as CourseRecord['status'])}><option value="published">Publicado</option><option value="draft">Borrador</option><option value="coming_soon">Próximamente</option><option value="hidden">Oculto</option></select></label><label>Nivel<input value={courseDraft.level} onChange={(event) => updateCourse('level', event.target.value)} /></label></div><div className="admin-offer-preview"><Tags size={22} /><div><small>PRECIO VISIBLE AHORA</small><strong>${currentCoursePrice(courseDraft)} MXN</strong>{courseDraft.salePrice != null && <span>Precio regular: ${courseDraft.price} MXN</span>}</div></div></form></div>}
+
+    {tab === 'lessons' && lessonDraft && <div className="admin-workspace"><aside className="admin-list"><p className="eyebrow">ACUARELA BOTÁNICA</p>{lessons.map((lesson) => <button className={selectedLesson === lesson.id ? 'active' : ''} key={lesson.id} onClick={() => { setSelectedLesson(lesson.id); setStatus('') }}><span>{String(lesson.id).padStart(2, '0')}</span><div><strong>{lesson.title}</strong><small>{lesson.duration}</small></div></button>)}</aside><form className="admin-editor" onSubmit={saveLesson}><div className="admin-editor-heading"><div><p className="eyebrow">EDITAR LECCIÓN {String(lessonDraft.id).padStart(2, '0')}</p><h2>{lessonDraft.title}</h2></div><button className="button" disabled={busy}><Save size={16} /> {busy ? 'Guardando…' : 'Guardar lección'}</button></div><div className="admin-form-grid"><label className="form-span">Título<input value={lessonDraft.title} onChange={(event) => setLessonDraft({ ...lessonDraft, title: event.target.value })} required /></label><label>Duración<input value={lessonDraft.duration} onChange={(event) => setLessonDraft({ ...lessonDraft, duration: event.target.value })} placeholder="14 min" required /></label><label>ID de video YouTube<input value={lessonDraft.videoId || ''} onChange={(event) => setLessonDraft({ ...lessonDraft, videoId: event.target.value })} /></label><label className="form-span">Descripción<textarea rows={2} value={lessonDraft.description} onChange={(event) => setLessonDraft({ ...lessonDraft, description: event.target.value })} /></label><label>Encabezado, primera línea<input value={lessonDraft.headline[0]} onChange={(event) => setLessonDraft({ ...lessonDraft, headline: [event.target.value, lessonDraft.headline[1]] })} /></label><label>Encabezado, segunda línea<input value={lessonDraft.headline[1]} onChange={(event) => setLessonDraft({ ...lessonDraft, headline: [lessonDraft.headline[0], event.target.value] })} /></label><label className="form-span">Introducción<textarea rows={4} value={lessonDraft.intro} onChange={(event) => setLessonDraft({ ...lessonDraft, intro: event.target.value })} /></label></div></form></div>}
+
+    {tab === 'access' && <div className="admin-access-panel"><form onSubmit={(event) => { event.preventDefault(); void changeAccess(accessEmail, accessCourse, true) }}><div><p className="eyebrow">CONCEDER ACCESO</p><h2>Inscribir por correo</h2><p>Puede registrarse después: el acceso se activará automáticamente si usa exactamente este correo.</p></div><label>Correo<input type="email" value={accessEmail} onChange={(event) => setAccessEmail(event.target.value)} placeholder="alumna@correo.com" required /></label><label>Curso<select value={accessCourse} onChange={(event) => setAccessCourse(event.target.value as CourseId)}>{courseIds.map((id) => <option key={id} value={id}>{catalog[id].title}</option>)}</select></label><button className="button" disabled={busy}><Check size={16} /> Conceder acceso</button></form><div className="admin-students"><div className="admin-editor-heading"><div><p className="eyebrow">ACCESOS E INVITACIONES</p><h2>Alumnas y cursos</h2></div><button className="button ghost small" onClick={() => void loadStudents()}>Actualizar</button></div>{students.length === 0 ? <p className="admin-empty">Todavía no hay cuentas ni invitaciones.</p> : students.map((student) => <article key={student.user_id || student.email}><div><strong>{student.full_name || (student.is_registered ? 'Sin nombre' : 'Invitación pendiente')}</strong><span>{student.email}</span><small>{student.is_registered ? `Registro: ${new Date(student.created_at).toLocaleDateString('es-MX')}` : 'Se activará al crear su cuenta'}</small></div><div>{student.course_ids?.length ? student.course_ids.map((id) => <button key={id} onClick={() => isCourseId(id) && void changeAccess(student.email, id, false)} title="Retirar acceso">{isCourseId(id) ? catalog[id].title : id} <X size={13} /></button>) : <em>Sin cursos asignados</em>}</div></article>)}</div></div>}
+
+    {tab === 'commissions' && <div className="admin-finance-workspace">
+      <form className="admin-finance-form" onSubmit={exportCommission}>
+        <div className="admin-editor-heading"><div><p className="eyebrow">COLABORADORES</p><h2>Calculadora de comisiones</h2></div><Calculator size={30} /></div>
+        <p className="admin-finance-intro">Calcula el pago sobre ventas netas. Las devoluciones se restan antes de aplicar la tasa; el bono se suma al final.</p>
+        <div className="admin-form-grid">
+          <label>Nombre del colaborador<input value={commission.collaborator} onChange={(event) => setCommission({ ...commission, collaborator: event.target.value })} placeholder="Nombre o proyecto" required /></label>
+          <label>Periodo<input type="month" value={commission.period} onChange={(event) => setCommission({ ...commission, period: event.target.value })} required /></label>
+          <label>Ventas brutas (MXN)<input type="number" min="0" step="0.01" value={commission.sales} onChange={(event) => setCommission({ ...commission, sales: Number(event.target.value) })} /></label>
+          <label>Devoluciones (MXN)<input type="number" min="0" step="0.01" value={commission.refunds} onChange={(event) => setCommission({ ...commission, refunds: Number(event.target.value) })} /></label>
+          <label>Porcentaje de comisión<input type="number" min="0" max="100" step="0.01" value={commission.rate} onChange={(event) => setCommission({ ...commission, rate: Number(event.target.value) })} /></label>
+          <label>Bono o ajuste (MXN)<input type="number" step="0.01" value={commission.bonus} onChange={(event) => setCommission({ ...commission, bonus: Number(event.target.value) })} /></label>
+        </div>
+        <div className="admin-export-actions">
+          <button className="button admin-export-button" type="submit" value="csv"><Download size={16} /> Descargar cálculo CSV</button>
+          <button className="button ghost admin-export-button" type="submit" value="pdf"><Download size={16} /> Descargar cálculo PDF</button>
+        </div>
+      </form>
+      <aside className="admin-finance-summary" aria-live="polite">
+        <p className="eyebrow">RESUMEN DEL PAGO</p><h2>{commission.collaborator || 'Colaborador'}</h2>
+        <dl><div><dt>Base comisionable</dt><dd>{formatMoney(commissionBase)}</dd></div><div><dt>Comisión ({commission.rate || 0}%)</dt><dd>{formatMoney(commissionAmount)}</dd></div><div><dt>Bono / ajuste</dt><dd>{formatMoney(commission.bonus)}</dd></div></dl>
+        <div className="admin-finance-total"><span>Total a pagar</span><strong>{formatMoney(commissionTotal)}</strong><small>Periodo {commission.period || 'sin definir'}</small></div>
+      </aside>
+    </div>}
+
+    {tab === 'finances' && <div className="admin-finance-workspace admin-report-area">
+      <form className="admin-finance-form" onSubmit={exportFinanceReport}>
+        <div className="admin-editor-heading"><div><p className="eyebrow">FINANZAS</p><h2>Generador de reportes básicos</h2></div><BarChart3 size={30} /></div>
+        <p className="admin-finance-intro">Captura los totales del periodo para obtener un estado operativo sencillo y descargarlo en CSV.</p>
+        <div className="admin-form-grid">
+          <label>Periodo<input type="month" value={financeReport.period} onChange={(event) => setFinanceReport({ ...financeReport, period: event.target.value })} required /></label>
+          <label>Ingresos brutos (MXN)<input type="number" min="0" step="0.01" value={financeReport.grossIncome} onChange={(event) => setFinanceReport({ ...financeReport, grossIncome: Number(event.target.value) })} /></label>
+          <label>Reembolsos (MXN)<input type="number" min="0" step="0.01" value={financeReport.refunds} onChange={(event) => setFinanceReport({ ...financeReport, refunds: Number(event.target.value) })} /></label>
+          <label>Gastos operativos (MXN)<input type="number" min="0" step="0.01" value={financeReport.operatingExpenses} onChange={(event) => setFinanceReport({ ...financeReport, operatingExpenses: Number(event.target.value) })} /></label>
+          <label>Comisiones (MXN)<input type="number" min="0" step="0.01" value={financeReport.commissions} onChange={(event) => setFinanceReport({ ...financeReport, commissions: Number(event.target.value) })} /></label>
+          <label>Impuestos o reservas (MXN)<input type="number" min="0" step="0.01" value={financeReport.taxes} onChange={(event) => setFinanceReport({ ...financeReport, taxes: Number(event.target.value) })} /></label>
+        </div>
+        <div className="admin-export-actions">
+          <button className="button admin-export-button" type="submit" value="csv"><Download size={16} /> Descargar reporte CSV</button>
+          <button className="button ghost admin-export-button" type="submit" value="pdf"><Download size={16} /> Descargar reporte PDF</button>
+        </div>
+      </form>
+      <aside className="admin-finance-summary">
+        <p className="eyebrow">ESTADO DEL PERIODO</p><h2>{financeReport.period || 'Sin periodo'}</h2>
+        <dl><div><dt>Ingresos netos</dt><dd>{formatMoney(netIncome)}</dd></div><div><dt>Egresos totales</dt><dd>{formatMoney(totalOutflows)}</dd></div><div><dt>Margen operativo</dt><dd>{profitMargin.toFixed(1)}%</dd></div></dl>
+        <div className={`admin-finance-total ${operatingProfit < 0 ? 'negative' : ''}`}><span>Resultado operativo</span><strong>{formatMoney(operatingProfit)}</strong><small>{operatingProfit >= 0 ? 'Resultado positivo' : 'Resultado negativo'}</small></div>
+      </aside>
+    </div>}
+  </section>
+}
+
+function PurchaseModal({ course, close, confirm }: { course: CourseRecord, close: () => void, confirm: () => void }) {
+  return <div className="modal-backdrop" onMouseDown={(event) => event.currentTarget === event.target && close()}><div className="purchase-modal" role="dialog" aria-modal="true" aria-label={`Comprar ${course.title}`}><button className="modal-close" onClick={close} aria-label="Cerrar"><X /></button><div className="purchase-icon"><ShoppingBag /></div><p className="eyebrow">COMPRA SIMULADA</p><h2>{course.title}</h2><p className="purchase-subtitle">{course.subtitle}</p><div className="purchase-price"><strong>${currentCoursePrice(course)}</strong><span>MXN</span></div><ul><li><Check size={16} /> Acceso asociado a esta cuenta local</li><li><Check size={16} /> Progreso guardado en este navegador</li><li><Check size={16} /> Sin tarjeta y sin cargos reales</li></ul><div className="demo-purchase-note"><ShieldCheck size={19} /><p>Esta es una demostración. Confirmar no procesa ningún pago ni envía información financiera.</p></div><button className="button full" onClick={confirm}>Confirmar compra demo <ArrowRight size={17} /></button><button className="cancel-purchase" onClick={close}>Ahora no</button></div></div>
 }
 
 function Footer({ navigate }: { navigate: (page: Page) => void }) {
-  return <footer><div className="footer-brand"><img src="/branding/logo-cream.png" alt="Gin&Novels" /><p>Arte, historias y espacios para volver a ti.</p></div><div><b>EXPLORA</b><button onClick={() => navigate('home')}>Inicio</button><button onClick={() => navigate('courses')}>Cursos</button></div><div><b>ENCUÉNTRANOS</b><span>Instagram</span><span>Pinterest</span><span>georginany8@gmail.com</span></div><div className="footer-letter"><b>UNA CARTA DE VEZ EN CUANDO</b><p>Ideas, inspiración y nuevos cursos.</p><label><input placeholder="Tu correo electrónico" /><button aria-label="Suscribirme"><ArrowRight /></button></label></div><small>© 2026 GIN&NOVELS · HECHO CON INTENCIÓN</small></footer>
+  const [newsletterEmail, setNewsletterEmail] = useState('')
+  const [newsletterStatus, setNewsletterStatus] = useState('')
+
+  const subscribe = (event: FormEvent) => {
+    event.preventDefault()
+    const clean = newsletterEmail.trim().toLowerCase()
+    if (!clean) return
+    try {
+      const existing = JSON.parse(localStorage.getItem('gn-newsletter-subscribers') || '[]') as string[]
+      if (!existing.includes(clean)) {
+        localStorage.setItem('gn-newsletter-subscribers', JSON.stringify([...existing, clean]))
+      }
+    } catch {
+      // Ignore storage errors for newsletter preview.
+    }
+    setNewsletterEmail('')
+    setNewsletterStatus('¡Gracias! Guardamos tu correo para futuras novedades.')
+  }
+
+  return (
+    <footer>
+      <div className="footer-brand"><img src="/branding/logo-cream.png" alt="Gin&Novels" /><p>Arte, historias y espacios para volver a ti.</p></div>
+      <div><b>EXPLORA</b><button onClick={() => navigate('home')}>Inicio</button><button onClick={() => navigate('courses')}>Cursos</button></div>
+      <div><b>ENCUÉNTRANOS</b><span>Instagram</span><span>Pinterest</span><a href="mailto:georginany8@gmail.com">georginany8@gmail.com</a></div>
+      <div className="footer-letter">
+        <b>UNA CARTA DE VEZ EN CUANDO</b>
+        <p>Ideas, inspiración y nuevos cursos.</p>
+        <form onSubmit={subscribe}>
+          <label>
+            <input
+              type="email"
+              value={newsletterEmail}
+              onChange={(event) => {
+                setNewsletterEmail(event.target.value)
+                if (newsletterStatus) setNewsletterStatus('')
+              }}
+              placeholder="Tu correo electrónico"
+              required
+            />
+            <button type="submit" aria-label="Suscribirme"><ArrowRight /></button>
+          </label>
+          {newsletterStatus && <small className="footer-letter-status" role="status">{newsletterStatus}</small>}
+        </form>
+      </div>
+      <small>© 2026 GIN&NOVELS · HECHO CON INTENCIÓN</small>
+    </footer>
+  )
 }
 
 export default App
